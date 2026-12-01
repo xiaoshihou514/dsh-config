@@ -849,7 +849,8 @@ class OpencodeServeAdapter extends LlmAdapter {
         `opencode: auxiliary generate failed (${detail})`,
         response.status === 429 || limitFailure(detail) !== undefined
           ? "RATE_LIMIT"
-          : "PROVIDER",
+          : // 0.2.3 起 LlmError 构造只收内置码，未归类的上游失败用 HTTP_<状态码>。
+            `HTTP_${response.status}`,
       );
     }
     if (response === undefined || !response.ok) {
