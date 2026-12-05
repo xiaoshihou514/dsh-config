@@ -10,6 +10,15 @@
  * 与 usage.json 存量按「天 × 模型」对比调用次数差额，仅把缺口折叠写入
  * days 聚合桶（不动 today 明细）。
  *
+ * 去重（2026-11-25 起）：键是「事件时间:turn:step」，不是会话目录名。
+ * 子代理从父会话 fork 时会把父会话截至那一刻的整段历史继承进自己的日志，
+ * 同一条用量事件因此会在多个会话的日志里各有一份副本（2026-11 实测：phd
+ * 项目一次 22 个子代理的 fork，让 709 条真实事件在日志里变成 16307 条）。
+ * 按会话目录名去重会把副本当成不同的调用，补出虚假的用量和费用。
+ * 同键多份副本时保留先见到的一份；若副本之间字段不一致会记为冲突并在
+ * 输出里列出（冲突不合并，各算一条，避免悄悄丢数据）。项目归属取保留的
+ * 那一份的 cwd；实测所有副本的 cwd 都相同，跨项目副本出现时同样会列出。
+ *
  * 幂等性：以「天 × 模型」的调用次数差额为准（目标值 = 会话扫描结果），
  * 先 diff 再补，重复执行不叠加。days 里今天（当天聚合桶）的缺口同样补齐，
  * 保证回填后按天汇总与扫描结果一致。
@@ -20,13 +29,16 @@
  * 覆盖外部修改；宿主启动后内存成为唯一真相源，再跑脚本要么无事可做
  * 要么有害。宿主侧白名单需重启 dsh 才生效。
  *
- * 用法：node scripts/backfill-usage.mjs [--days 30] [--dry-run]
+ * 用法：node scripts/backfill-usage.mjs [--days 30] [--dry-run] [--only 关键字]
+ *   --only   只处理模型键含该关键字的记录（用于交叉核对），可重复给出。
+ *   --self-check  去重逻辑自检：在临时目录造「1 个父会话 + 2 个继承其历史的
+ *              fork 子代理」的日志并扫描，只打印结果，不读也不写真实用量。
  */
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { glob } from "node:fs/promises";
 
@@ -260,15 +272,13 @@ function readZstdLines(file, onLine) {
   });
 }
 
-async function scanSessions(windowMs) {
+async function scanSessions(windowMs, only = [], sessionRoot = join(dshHome(), "sessions")) {
   const cutoff = Date.now() - windowMs;
-  const home = dshHome();
-  const root = join(home, "sessions");
-  /** files: [目录名, 文件路径] —— 目录名即会话 id（session-xxx 或裸 uuid）。 */
+  const root = sessionRoot;
+  /** files: 会话日志文件路径。去重不依赖会话目录名。 */
   const files = [];
   for await (const entry of glob("**/session*.jsonl.zstd", { cwd: root })) {
-    const sessionDir = entry.split("/")[0];
-    files.push([sessionDir, join(root, entry)]);
+    files.push(join(root, entry));
   }
   console.log(`扫描 ${files.length} 个会话文件（近 ${Math.round(windowMs / 86_400_000)} 天）…`);
 
@@ -279,10 +289,13 @@ async function scanSessions(windowMs) {
   const scannedPeak = new Map(); // 同键 -> 目标高峰费用（元）
   const scannedOff = new Map(); // 同键 -> 目标闲时费用（元）
   const records = []; // 待折叠的完整记录（含 project），折叠时再按存量裁剪
-  let events = 0;
+  const dedup = new Map(); // 「事件时间:turn:step」 -> 已保留记录的指纹（字段摘要）
+  const conflicts = []; // 同键但字段不一致的副本（不合并，各算一条，输出里列出）
+  const crossProject = new Map(); // 同键且项目不同的副本：键 -> 项目集合
+  let events = 0; // 去重前、模型键有效的事件数
+  let duplicates = 0; // 被合并掉的副本数
 
-  for (const [sessionId, file] of files) {
-    const lines = [];
+  for (const file of files) {
     let cwd;
     let first = true;
     await readZstdLines(file, (obj) => {
@@ -299,49 +312,148 @@ async function scanSessions(windowMs) {
       const provider = source.provider;
       const model = source.model;
       if (!usage || !provider) return;
-      lines.push({ time, data, usage, provider, model });
-    });
-    // 会话 cwd：从首行 session 元数据拿（上面回调里没存，重读首行成本高；
-    // 改为在回调里顺带记录）。
-    for (const item of lines) {
-      const key = modelOf(item.provider, item.model);
-      if (key === undefined) continue;
+      const key = modelOf(provider, model);
+      if (key === undefined) return;
+      if (only.length > 0 && !only.some((word) => key.includes(word))) return;
       events += 1;
-      const costs = costOf(item.provider, key, item.time, item.usage);
-      records.push({
-        id: `${sessionId}:${item.data.turn}:${item.data.step}`,
-        at: item.time,
-        day: dayKeyOf(item.time),
+      const costs = costOf(provider, key, time, usage);
+      const record = {
+        id: `${time}:${data.turn}:${data.step}`,
+        at: time,
+        day: dayKeyOf(time),
         model: key,
         project: projectName(cwd),
-        inputTokens: item.usage.inputTokens ?? 0,
-        outputTokens: item.usage.outputTokens ?? 0,
-        cacheReadTokens: item.usage.cacheReadTokens ?? 0,
-        cacheWriteTokens: item.usage.cacheWriteTokens ?? 0,
+        inputTokens: usage.inputTokens ?? 0,
+        outputTokens: usage.outputTokens ?? 0,
+        cacheReadTokens: usage.cacheReadTokens ?? 0,
+        cacheWriteTokens: usage.cacheWriteTokens ?? 0,
         ...costs,
-      });
-      const day = dayKeyOf(item.time);
-      const cellKey = `${day}\u0000${key}`;
+      };
+      // 去重：fork 继承的副本与原事件的时间、turn、step、各字段完全相同。
+      const fingerprint = JSON.stringify([
+        record.model, record.project, record.inputTokens, record.outputTokens,
+        record.cacheReadTokens, record.cacheWriteTokens, record.cost, record.peakCost, record.offCost,
+      ]);
+      const seen = dedup.get(record.id);
+      if (seen !== undefined) {
+        if (seen === fingerprint) {
+          duplicates += 1;
+          return; // 完全相同的副本：合并，不重复计
+        }
+        // 同键但内容不同：不合并，各算一条，记下来供人工核对。
+        conflicts.push({ id: record.id, kept: seen, other: fingerprint });
+        const projects = crossProject.get(record.id);
+        if (projects === undefined) crossProject.set(record.id, new Set([JSON.parse(seen)[1], record.project]));
+        else projects.add(record.project);
+        dedup.set(record.id, fingerprint); // 后到的成为新的比对基准
+      } else {
+        dedup.set(record.id, fingerprint);
+      }
+      records.push(record);
+      const cellKey = `${record.day}\u0000${record.model}`;
       const bucket = scanned.get(cellKey) ?? emptyCell();
-      addCell(bucket, cellOf(records[records.length - 1]));
+      addCell(bucket, cellOf(record));
       scanned.set(cellKey, bucket);
-      const record = records[records.length - 1];
       const triple = `${record.day}\u0000${record.project}\u0000${record.model}`;
       scannedCost.set(triple, (scannedCost.get(triple) ?? 0) + record.cost);
       scannedPeak.set(triple, (scannedPeak.get(triple) ?? 0) + record.peakCost);
       scannedOff.set(triple, (scannedOff.get(triple) ?? 0) + record.offCost);
-    }
+    });
   }
-  return { scanned, scannedCost, scannedPeak, scannedOff, records, events };
+  return {
+    scanned, scannedCost, scannedPeak, scannedOff, records, events,
+    unique: dedup.size, duplicates, conflicts, crossProject,
+  };
+}
+
+// ===== 去重自检（--self-check）=====
+
+/**
+ * 造一个会话日志：header + 若干带 usage 的 assistant/message 事件。
+ * @returns 事件数组（未压缩的 JSON 行）。
+ */
+function fakeEvents(cwd, events) {
+  return [
+    { type: "session", version: 4, id: "x", createdAt: events[0].time, cwd, delegationDepth: 0 },
+    ...events.map((e, seq) => ({
+      type: "assistant/message", seq, time: e.time,
+      data: { turn: e.turn, step: e.step, usage: e.usage, message: { source: { provider: e.provider, model: e.model } } },
+    })),
+  ];
+}
+
+/** 自检：断言 fork 副本被合并、真实的不同调用不被误合并。只打印，不碰真实数据。 */
+async function selfCheck() {
+  const dir = await mkdtemp(join(tmpdir(), "backfill-selfcheck-"));
+  try {
+    const T = Date.UTC(2026, 10, 20, 4); // 固定时间，落在窗口内由调用方保证
+    const base = Date.now() - 3600_000;  // 一小时前，确保在扫描窗口内
+    const common = { provider: "opencodex", model: "anthropic/claude-opus-5-5" };
+    // 父会话：3 条真实调用（turn 1 的 step 1、2、3）
+    const parent = [1, 2, 3].map((step) => ({ ...common, time: base + step * 1000, turn: 1, step, usage: { inputTokens: 10 * step, outputTokens: 100 * step, cacheReadTokens: 1000 * step } }));
+    // 子代理 A：完整继承父会话的 3 条，再加自己 1 条（turn 1 step 4）
+    const childA = [...parent, { ...common, time: base + 9000, turn: 1, step: 4, usage: { inputTokens: 7, outputTokens: 70, cacheReadTokens: 700 } }];
+    // 子代理 B：完整继承父会话的 3 条，再加自己 2 条
+    const childB = [...parent,
+      { ...common, time: base + 9500, turn: 1, step: 5, usage: { inputTokens: 8, outputTokens: 80, cacheReadTokens: 800 } },
+      { ...common, time: base + 9600, turn: 1, step: 6, usage: { inputTokens: 9, outputTokens: 90, cacheReadTokens: 900 } }];
+    // 另一个无关会话：与父会话某条调用「时间、turn、step 都相同」但词元不同（冲突，不应被悄悄合并）
+    const other = [{ ...common, time: base + 2000, turn: 1, step: 2, usage: { inputTokens: 555, outputTokens: 5550, cacheReadTokens: 55500 } }];
+    const write = async (name, cwd, events) => {
+      const sub = join(dir, name);
+      await mkdir(sub, { recursive: true });
+      const plain = fakeEvents(cwd, events).map((e) => JSON.stringify(e)).join("\n") + "\n";
+      await new Promise((resolve, reject) => {
+        const z = spawn("zstd", ["-q", "-o", join(sub, "session.v4.jsonl.zstd")], { stdio: ["pipe", "ignore", "inherit"] });
+        z.on("error", reject);
+        z.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`zstd 退出码 ${code}`))));
+        z.stdin.end(plain);
+      });
+    };
+    const cwd = "/tmp/selfcheck/project-x";
+    await write("parent", cwd, parent);
+    await write("child-a", cwd, childA);
+    await write("child-b", cwd, childB);
+    await write("other", cwd, other);
+
+    const result = await scanSessions(30 * 86_400_000, [], dir);
+    const model = "opencodex/anthropic/claude-opus-5-5";
+    const cell = result.scanned.get(`${dayKeyOf(base + 1000)}\u0000${model}`);
+    const checks = [
+      ["日志原始事件数 = 3 + 4 + 3 + 1", result.events, 11],
+      ["去重后条数 = 父 3 + A 自己 1 + B 自己 2 + 冲突 1", cell.calls, 7],
+      ["合并掉的副本数 = A 继承 3 + B 继承 3", result.duplicates, 6],
+      ["字段不一致的冲突数 = 1（不合并、各算一条）", result.conflicts.length, 1],
+    ];
+    let ok = true;
+    for (const [name, got, want] of checks) {
+      const pass = got === want;
+      ok &&= pass;
+      console.log(`${pass ? "通过" : "失败"}  ${name}：得到 ${got}，期望 ${want}`);
+    }
+    const tokens = (n) => cell.input === n;
+    // 词元：父 3 条 (10+20+30) + A 7 + B (8+9) + 冲突 555 = 639；副本不重复计
+    const inputOk = tokens(10 + 20 + 30 + 7 + 8 + 9 + 555);
+    ok &&= inputOk;
+    console.log(`${inputOk ? "通过" : "失败"}  输入词元合计只算一次（副本不重复计）：得到 ${cell.input}，期望 ${10 + 20 + 30 + 7 + 8 + 9 + 555}`);
+    console.log(ok ? "自检全部通过" : "自检失败");
+    process.exitCode = ok ? 0 : 1;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 // ===== 主流程 =====
 
 async function main() {
   const args = process.argv.slice(2);
+  if (args.includes("--self-check")) return selfCheck();
   const dryRun = args.includes("--dry-run");
   const daysIndex = args.indexOf("--days");
   const windowDays = daysIndex !== -1 ? Number(args[daysIndex + 1]) : 30;
+  const only = args
+    .flatMap((arg, index) => (arg === "--only" ? [args[index + 1]] : []))
+    .filter((word) => typeof word === "string" && word.length > 0);
 
   const path = join(dshHome(), "dsh-config", "usage.json");
   const before = JSON.parse(await readFile(path, "utf8"));
@@ -352,11 +464,24 @@ async function main() {
   for await (const entry of glob("**/session*.jsonl.zstd", { cwd: root })) {
     files.push([entry.split("/")[0], join(root, entry)]);
   }
-  const { scanned, scannedCost, scannedPeak, scannedOff, records, events } =
-    await scanSessions(
-    windowMs(windowDays),
+  const {
+    scanned, scannedCost, scannedPeak, scannedOff, records, events,
+    unique, duplicates, conflicts, crossProject,
+  } =
+    await scanSessions(windowMs(windowDays), only);
+  console.log(
+    `扫描到 ${events} 条带 usage 的记账事件（模型键有效${only.length > 0 ? `，已按 --only ${only.join("|")} 筛选` : ""}）；` +
+      `按「事件时间:turn:step」去重后 ${unique} 条，合并掉 fork 副本 ${duplicates} 条。`,
   );
-  console.log(`扫描到 ${events} 条带 usage 的记账事件（模型键有效）。`);
+  if (conflicts.length > 0)
+    console.log(
+      `注意：${conflicts.length} 条事件与同键的已保留记录字段不一致，未合并、各算一条，请人工核对。`,
+    );
+  if (crossProject.size > 0)
+    console.log(
+      `注意：${crossProject.size} 个事件键出现了跨项目的副本：` +
+        [...crossProject].map(([id, set]) => `${id} → ${[...set].join("/")}`).join("；"),
+    );
 
   // 与存量按「天 × 模型」算差额；只折叠缺口对应的记录。
   const file = structuredClone(before);
@@ -404,6 +529,14 @@ async function main() {
     folded += 1;
   }
 
+  // 目标少于存量的（天 × 模型）：只报告，不扣减。
+  const overCount = [];
+  for (const [cellKey, target] of scanned) {
+    const [day, model] = cellKey.split("\u0000");
+    const stored = file.days[day]?.byModel[model]?.calls ?? 0;
+    if (stored > target.calls) overCount.push({ day, model, stored, target: target.calls });
+  }
+
   // 费用补差：这些模型的存量费用是按旧口径（记 0）落的，条数已齐但费用
   // 缺失。按「天 × 项目 × 模型」三元组把目标费用与存量费用的差额直接加进
   // 聚合桶（calls/词元不变，只补 cost）。峰/闲按扫描目标里的占比拆分差额
@@ -414,6 +547,7 @@ async function main() {
   let offDeltaTotal = 0;
   const byModel = new Map(); // 模型 -> { 桶数, 金额 }
   const byDay = new Map(); // 日期 -> { 桶数, 金额 }
+  const underCost = []; // 目标费用低于存量的（天 × 项目 × 模型），只报告不扣减
   for (const [triple, goalCost] of scannedCost) {
     if (goalCost <= 0) continue;
     const [day, project, model] = triple.split("\u0000");
@@ -422,7 +556,12 @@ async function main() {
     const key = `${project}\u0000${model}`;
     const stored = bucket.cells[key]?.cost ?? 0;
     const delta = goalCost - stored;
-    if (delta <= 1e-9) continue;
+    if (delta <= 1e-9) {
+      // 目标不高于存量：什么都不做（不扣减），只在输出里列出。
+      if (stored - goalCost > 0.005)
+        underCost.push({ day, project, model, stored, target: goalCost });
+      continue;
+    }
     const goalPeak = scannedPeak.get(triple) ?? 0;
     const peakShare = goalCost > 0 ? Math.min(1, Math.max(0, goalPeak / goalCost)) : 0;
     const peakDelta = delta * peakShare;
@@ -469,6 +608,16 @@ async function main() {
     for (const [day, entry] of [...byDay].sort())
       console.log(`    ${day}: ${entry.cells} 个桶，¥${entry.amount.toFixed(2)}`);
   }
+  // 「目标少于存量」的格子：明确列出，证明脚本没有扣减。
+  console.log(
+    `目标少于存量、未做任何扣减的格子：条数 ${overCount.length} 个，费用 ${underCost.length} 个。`,
+  );
+  for (const e of overCount.slice(0, 20))
+    console.log(`    条数 ${e.day} ${e.model}：存量 ${e.stored} > 目标 ${e.target}`);
+  if (overCount.length > 20) console.log(`    ……另有 ${overCount.length - 20} 个`);
+  for (const e of underCost.slice(0, 20))
+    console.log(`    费用 ${e.day} ${e.project} ${e.model}：存量 ¥${e.stored.toFixed(2)} > 目标 ¥${e.target.toFixed(2)}`);
+  if (underCost.length > 20) console.log(`    ……另有 ${underCost.length - 20} 个`);
   if (dryRun) {
     console.log("dry-run：不写盘。");
     return;
