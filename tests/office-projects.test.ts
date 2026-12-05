@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { busyUnits, projectActivity, unitOf } from "../src/client/office/projects.ts";
+import { busyUnits, projectActivity, teamSuffixes, unitOf } from "../src/client/office/projects.ts";
 
 const sub = (parent: string, extra: object = {}) => ({ parentSessionId: parent, origin: "subagent", ...extra });
 
@@ -53,5 +53,24 @@ describe("项目忙闲：单位只有组长、组员、单智能体，子代理�
     const quiet = { byId: { a: { cwd: "/p/sheji" } } };
     expect(projectActivity(quiet, [], ["a"]).soloProjects[0]?.running).toBe(0);
     expect(projectActivity(quiet, [], ["a"], ["a"]).soloProjects[0]?.running).toBe(1);
+  });
+});
+
+describe("同一文件夹多个团队的区分名", () => {
+  it("文件夹里只有一个团队时不带区分名", () => {
+    expect(teamSuffixes([{ leadId: "A", cwd: "/p/a", title: "前端" }, { leadId: "B", cwd: "/p/b" }]).size).toBe(0);
+  });
+  it("多个团队用组长会话标题；没标题或同名的按组建先后编「第 N 队」", () => {
+    const names = teamSuffixes([
+      { leadId: "C", cwd: "/p/a", title: "重复", formedAt: 3 },
+      { leadId: "A", cwd: "/p/a", title: "前端重构", formedAt: 1 },
+      { leadId: "B", cwd: "/p/a", formedAt: 2 },
+      { leadId: "D", cwd: "/p/a", title: "重复", formedAt: 4 },
+      { leadId: "E", cwd: "/p/b", title: "独苗" },
+    ]);
+    expect(Object.fromEntries(names)).toEqual({ A: "前端重构", B: "第 2 队", C: "第 3 队", D: "第 4 队" });
+  });
+  it("没有文件夹的团队各算各的", () => {
+    expect(teamSuffixes([{ leadId: "A" }, { leadId: "B" }]).size).toBe(0);
   });
 });

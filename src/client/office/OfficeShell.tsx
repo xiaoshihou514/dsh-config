@@ -17,7 +17,7 @@ import { currentSession, getOffice, setOffice, useOffice } from "./store.ts";
 import { CSS } from "./styles.ts";
 import { useSoloPick, useSoloSnapshot } from "./shared.ts";
 import { bossSnapshot, roomOf, useLeadFacts, useLeadPick, workingProjects, type WorkingProject } from "./boss.ts";
-import { unitSet, useBusyUnits, useProjectActivity, type Crew, type ProjectActivity } from "./projects.ts";
+import { teamSuffixes, unitSet, useBusyUnits, useProjectActivity, type Crew, type ProjectActivity } from "./projects.ts";
 import { Seal, Squad, SquadVendors, Tally } from "./squad.tsx";
 import { PERSONA_AVATARS } from "./avatars.generated.ts";
 import { BOSS_LABEL } from "../../office/boss.ts";
@@ -257,9 +257,21 @@ interface TeamEntry {
   /** 单位 → 厂商（组长与已读过摘要的组员）。 */
   readonly vendors?: Readonly<Record<string, Vendor>>;
   readonly lastActiveAt?: number;
-  /** 同一文件夹里被这个团队取代的旧 Lead（重新组队后）。 */
-  readonly replaces?: readonly string[];
+  /** 组建时间（同一文件夹多个团队时按它排「第 N 队」）。 */
+  readonly formedAt?: number;
 }
+
+/**
+ * 团队显示名：项目名；同一文件夹里有多个团队时后面带区分名（组长会话标题或「第 N 队」）。
+ * 返回 [项目名, 区分名]，区分名没有时为 undefined。
+ */
+function useTeamName(teams: readonly TeamEntry[] | null): (team: TeamEntry) => readonly [string, string | undefined] {
+  const nameOf = useProjectName();
+  const suffixes = useMemo(() => teamSuffixes(teams ?? []), [teams]);
+  return (team) => [nameOf(team.cwd), suffixes.get(team.leadId)];
+}
+
+const joinTeamName = ([name, suffix]: readonly [string, string | undefined]) => (suffix === undefined ? name : `${name} · ${suffix}`);
 
 /**
  * 项目显示名：文件夹对应工作区的标题（原生侧边栏里也能改），没有时用文件夹名。
@@ -500,19 +512,6 @@ function Office({
   const pollNow = useRef<() => void>(() => {});
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // 选团队：记录的（同文件夹重新组队后换成新团队）→ 当前会话所在团队 → 最近活跃的 →
-  // 当前会话本身（接口不可用时）
-  const leadId = useMemo(() => {
-    if (storedLead !== null) return teams?.find((t) => t.replaces?.includes(storedLead))?.leadId ?? storedLead;
-    if (teams === null) return null;
-    const { sessionId, parentSessionId } = currentSession();
-    const inTeams = (id: string | undefined) => (id !== undefined && teams.some((t) => t.leadId === id) ? id : undefined);
-    return inTeams(parentSessionId) ?? inTeams(sessionId) ?? teams[0]?.leadId ?? parentSessionId ?? sessionId ?? null;
-  }, [storedLead, teams]);
-  useEffect(() => {
-    if (leadId !== null && leadId !== storedLead) setOffice({ lead: leadId });
-  }, [storedLead, leadId]);
-
   // 共享办公室：组建过团队的会话都算组长（刚组建还没招人的也排除）
   // 归档（侧边栏「删除」）的会话不再出现在任何可视化里：原生工作区快照里有完整的归档集合
   const archivedKey =
@@ -522,14 +521,32 @@ function Office({
   const archived = useMemo(() => new Set(archivedKey === "" ? [] : archivedKey.split(",")), [archivedKey]);
   /** 没被归档的团队（组长归档了，这个团队就不再显示）。 */
   const liveTeams = useMemo(() => (teams === null ? null : teams.filter((t) => !archived.has(t.leadId))), [teams, archived]);
-  const leads = useMemo(() => new Set((teams ?? []).flatMap((t) => [t.leadId, ...(t.replaces ?? [])])), [teams]);
-  /** 共享办公室要排除的：组长（含被取代的旧组长）与归档的会话。 */
+  // 选团队：记录的（同一文件夹可以有多个团队，记住哪个就是哪个；归档了就不再停在它上面）→
+  // 当前会话所在团队 → 最近活跃的 → 当前会话本身（接口不可用时）。只在没归档的团队里挑。
+  const leadId = useMemo(() => {
+    if (storedLead !== null && !archived.has(storedLead)) return storedLead;
+    if (liveTeams === null) return storedLead;
+    const { sessionId, parentSessionId } = currentSession();
+    const inTeams = (id: string | undefined) => (id !== undefined && liveTeams.some((t) => t.leadId === id) ? id : undefined);
+    return inTeams(parentSessionId) ?? inTeams(sessionId) ?? liveTeams[0]?.leadId ?? parentSessionId ?? sessionId ?? null;
+  }, [storedLead, liveTeams, archived]);
+  useEffect(() => {
+    if (leadId !== null && leadId !== storedLead) setOffice({ lead: leadId });
+  }, [storedLead, leadId]);
+
+  const leads = useMemo(() => new Set((teams ?? []).map((t) => t.leadId)), [teams]);
+  /** 共享办公室要排除的：组长（同一文件夹的每个团队都算）与归档的会话。 */
   const notSolo = useMemo(() => new Set([...leads, ...archived]), [leads, archived]);
   /** 老板办公室候选：没归档的组长。 */
   const liveLeads = useMemo(() => new Set((liveTeams ?? []).map((t) => t.leadId)), [liveTeams]);
   // 单智能体一直取（老板办公室的单智能体汇报、HUD 角标要用）；在共享办公室里轮询更勤
   const soloPick = useSoloPick(true, useSessions as never, notSolo);
   const nameOfProject = useProjectName();
+  // 区分名只在没归档的团队之间算（与项目面板一致：归档的旧团队不占「第 N 队」）
+  const teamName = useTeamName(liveTeams);
+  /** 组长 → 团队显示名（同文件夹多个团队时带区分名）：老板办公室与「正在干活」用。 */
+  const leadNames: Record<string, string> = {};
+  for (const t of liveTeams ?? []) leadNames[t.leadId] = joinTeamName(teamName(t));
   const solo = useSoloSnapshot(true, soloPick.ids, nameOfProject, shared);
   // 老板办公室：一直轮询（HUD 角标要用），在老板办公室里更勤
   const leadPick = useLeadPick(useSessions as never, liveLeads);
@@ -567,10 +584,10 @@ function Office({
     return merged;
   }, [ownLive, subBusy, hostKey]);
   // 看过的汇报离开老板办公室：已看过记录变化时（useAttention 订阅了它）会重渲染，这里每次现算
-  const bossRaw = bossSnapshot(leadFacts.leads, live, nameOfProject, solo.snapshot?.members ?? null, readAcks());
+  const bossRaw = bossSnapshot(leadFacts.leads, live, nameOfProject, solo.snapshot?.members ?? null, readAcks(), leadNames);
   // 老板办公室还要看「哪些组在干活」：复用项目总览的忙闲（整棵子代理树），屋里已有的组长不重复列
   const working = workingProjects(
-    liveTeams ?? [],
+    (liveTeams ?? []).map((t) => ({ ...t, name: leadNames[t.leadId] })),
     activity.teams,
     activity.soloProjects,
     new Set((bossRaw?.members ?? []).map((m) => m.id)),
@@ -1268,6 +1285,7 @@ function ProjectPicker({
   const [showPrompt, setShowPrompt] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const nameOf = useProjectName();
+  const teamName = useTeamName(teams);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -1285,8 +1303,13 @@ function ProjectPicker({
     };
   }, [open]);
   const host = officeHost.current;
-  const teamPaths = new Set((teams ?? []).map((t) => t.cwd).filter((c): c is string => c !== undefined));
-  const free = open && host !== undefined ? host.listWorkspaces().filter((w) => !teamPaths.has(w.path)) : [];
+  // 组建新团队：所有工作区都能组（同一文件夹可以有多个团队）；还没有团队的排前面
+  const teamCount = new Map<string, number>();
+  for (const t of teams ?? []) if (t.cwd !== undefined) teamCount.set(t.cwd, (teamCount.get(t.cwd) ?? 0) + 1);
+  const workspaces =
+    open && host !== undefined
+      ? [...host.listWorkspaces()].sort((a, b) => Number(teamCount.has(a.path)) - Number(teamCount.has(b.path)))
+      : [];
   const currentTeam = (teams ?? []).find((t) => t.leadId === leadId);
   const path = view === "team" ? (currentTeam?.cwd ?? current?.cwd) : undefined;
   // 忙闲：团队按在跑优先、其次最近活跃；单智能体项目由 activity 排好
@@ -1316,7 +1339,17 @@ function ProjectPicker({
       <button type="button" className={`dso-project${open ? " open" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className="dso-project-flag" />
         <span className="dso-project-text">
-          <b>{view === "shared" ? "共享办公室" : view === "boss" ? "老板办公室" : leadId === null ? "选择项目" : nameOf(path)}</b>
+          <b>
+            {view === "shared"
+              ? "共享办公室"
+              : view === "boss"
+                ? "老板办公室"
+                : leadId === null
+                  ? "选择项目"
+                  : currentTeam !== undefined
+                    ? joinTeamName(teamName(currentTeam))
+                    : nameOf(path)}
+          </b>
           {path && <small>{path}</small>}
         </span>
         <span className="dso-tallies">
@@ -1373,13 +1406,15 @@ function ProjectPicker({
             ) : sortedTeams.length === 0 ? (
               <div className="dso-empty">还没有组建过团队</div>
             ) : (
-              sortedTeams.map((team) => (
+              sortedTeams.map((team) => {
+                const [name, suffix] = teamName(team);
+                return (
                 <div
                   key={team.leadId}
                   role="button"
                   tabIndex={0}
                   className={`dso-team-card${team.leadId === leadId && view === "team" ? " on" : ""}${busyOf(team) > 0 ? " busy" : ""}`}
-                  title={team.cwd}
+                  title={[team.cwd, team.title].filter(Boolean).join("\n")}
                   onClick={() => {
                     if (editing !== null) return;
                     onPick(team.leadId);
@@ -1392,7 +1427,7 @@ function ProjectPicker({
                     }
                   }}
                 >
-                  <span className="dso-team-badge">{nameOf(team.cwd).slice(0, 1).toUpperCase()}</span>
+                  <span className="dso-team-badge">{name.slice(0, 1).toUpperCase()}</span>
                   <span className="dso-team-text">
                     {editing === team.leadId && team.cwd !== undefined ? (
                       <RenameInput
@@ -1407,7 +1442,10 @@ function ProjectPicker({
                         }}
                       />
                     ) : (
-                      <b>{nameOf(team.cwd)}</b>
+                      <b>
+                        {name}
+                        {suffix !== undefined && <span className="dso-team-sub"> · {suffix}</span>}
+                      </b>
                     )}
                     <Squad crew={crewOf(team)} lead />
                   </span>
@@ -1429,7 +1467,8 @@ function ProjectPicker({
                     <small>{agoShort(team.lastActiveAt)}</small>
                   </span>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
           {activity.soloProjects.length > 0 && (
@@ -1480,18 +1519,27 @@ function ProjectPicker({
             <div className="dso-empty">工作区服务未就绪</div>
           ) : (
             <div className="dso-cards">
-              {free.map((w) => (
-                <div key={w.workspaceId} className="dso-team-card new">
-                  <span className="dso-team-badge ghost">＋</span>
-                  <span className="dso-team-text">
-                    <b>{nameOf(w.path)}</b>
-                    <small>{w.path}</small>
-                  </span>
-                  <button type="button" className="dso-btn primary sm" disabled={busy !== null} onClick={() => void create(w.path)}>
-                    {busy === w.path ? "组建中…" : "组建团队"}
-                  </button>
-                </div>
-              ))}
+              {workspaces.map((w) => {
+                const count = teamCount.get(w.path) ?? 0;
+                return (
+                  <div key={w.workspaceId} className="dso-team-card new">
+                    <span className="dso-team-badge ghost">＋</span>
+                    <span className="dso-team-text">
+                      <b>{nameOf(w.path)}</b>
+                      <small>{count > 0 ? `已有 ${count} 个团队 · ${w.path}` : w.path}</small>
+                    </span>
+                    <button
+                      type="button"
+                      className={`dso-btn${count > 0 ? "" : " primary"} sm`}
+                      title={count > 0 ? "在这个文件夹再开一个独立的团队会话（已有的团队不受影响）" : undefined}
+                      disabled={busy !== null}
+                      onClick={() => void create(w.path)}
+                    >
+                      {busy === w.path ? "组建中…" : count > 0 ? "再组一队" : "组建团队"}
+                    </button>
+                  </div>
+                );
+              })}
               <button
                 type="button"
                 className="dso-team-card add"
@@ -1499,16 +1547,11 @@ function ProjectPicker({
                 onClick={async () => {
                   const picked = await host.pickDirectory().catch(() => null);
                   if (picked === null) return;
-                  const existing = (teams ?? []).find((t) => t.cwd === picked);
-                  if (existing !== undefined) {
-                    onPick(existing.leadId);
-                    setOpen(false);
-                    return;
-                  }
+                  // 文件夹里已有团队也照样新组一个（各自独立的会话）
                   await create(picked);
                 }}
               >
-                {busy !== null && !free.some((w) => w.path === busy) ? "组建中…" : "＋ 选择其他文件夹…"}
+                {busy !== null && !workspaces.some((w) => w.path === busy) ? "组建中…" : "＋ 选择其他文件夹…"}
               </button>
             </div>
           )}

@@ -6,8 +6,8 @@
  *   存储（按存储版本缓存摘要）。带 ETag，浏览器轮询时未变化返回 304。
  * - `POST /dsh-config/office/override`：手动指定成员的岗位 / 人设 / 档位（自动识别
  *   不准时用），持久化在 `$DSH_HOME/dsh-config/office-overrides.json`，按成员会话 id 记。
- * - `GET /dsh-config/office/teams`：组建过团队的会话（Lead），每个文件夹只保留最近组建的一个
- *   （`replaces` 列出被它取代的旧 Lead，前端据此把记住的旧团队换成新的），供全屏办公室切换项目。
+ * - `GET /dsh-config/office/teams`：组建过团队的会话（Lead），按最近活跃排序；同一文件夹可以有
+ *   多个团队（各自独立，前端用组长会话标题区分），供全屏办公室切换项目。
  * - `GET /dsh-config/office/models`、`POST /dsh-config/office/model`：手动给成员换模型（见
  *   `office/member-model.ts`）。
  * - `GET /dsh-config/office/solo?ids=a,b,…`：共享办公室的单智能体（浏览器按会话列表选好入选者，
@@ -344,9 +344,8 @@ export function apply(ctx: Context): void {
           /** 单位 → 厂商（编队头像用）：组长取自身摘要，组员只取已缓存的摘要（不为此多读）。 */
           vendors: Record<string, Vendor>;
           lastActiveAt?: number | undefined;
-          /** 组建时间：最早一名成员的加入时间。 */
+          /** 组建时间：最早一名成员的加入时间（同文件夹多个团队时按它排「第 N 队」）。 */
           formedAt: number;
-          replaces: string[];
         }[] = [];
         await Promise.all(
           [...parents].map(async (id) => {
@@ -370,24 +369,12 @@ export function apply(ctx: Context): void {
               ]),
               lastActiveAt: Math.max(result.digest.lastActiveAt ?? 0, ...memberTimes),
               formedAt: Math.min(...result.digest.team.map((m) => m.at)),
-              replaces: [],
             });
           }),
         );
-        // 一个文件夹只算一个团队：保留最近组建的那个（重新组队就换成新团队，旧团队之后
-        // 再活跃也不抢回来），被取代的旧 Lead 记在 replaces 里。
-        const byCwd = new Map<string, (typeof teams)[number]>();
-        for (const team of [...teams].sort((a, b) => b.formedAt - a.formedAt)) {
-          const key = team.cwd ?? team.leadId;
-          const newest = byCwd.get(key);
-          if (newest === undefined) byCwd.set(key, team);
-          else newest.replaces.push(team.leadId);
-        }
-        const unique = [...byCwd.values()].sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
-        respondJson(response, 200, {
-          ok: true,
-          teams: unique.map(({ formedAt: _formedAt, ...team }) => team),
-        });
+        // 一个文件夹可以同时有多个团队（各开各的会话），全部列出、互不取代。
+        teams.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
+        respondJson(response, 200, { ok: true, teams });
       } catch (error) {
         logger.warn("列出团队失败：%s", String(error));
         respondJson(response, 500, { ok: false, error: String(error) });

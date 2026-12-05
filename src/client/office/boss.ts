@@ -136,6 +136,7 @@ export function soloBossOf(member: OfficeMember, live: Readonly<Record<string, b
  * 等组员的在后。看过的汇报（ack ≥ 这一轮结束时间）不再出现。
  * @param solos - 单智能体（共享办公室入选者的详情，已带项目名）；null = 还没取到。
  * @param acks - 会话 id → 已看过的那一轮结束时间。
+ * @param leadNames - 组长 id → 团队显示名（同一文件夹有多个团队时带区分名）；没有的按文件夹名。
  */
 export function bossSnapshot(
   leads: readonly LeadFacts[] | null,
@@ -143,6 +144,7 @@ export function bossSnapshot(
   nameOf: (cwd: string | undefined) => string,
   solos: readonly OfficeMember[] | null = [],
   acks: Readonly<Record<string, number>> = {},
+  leadNames: Readonly<Record<string, string>> = {},
 ): OfficeSnapshot | null {
   if (leads === null) return null;
   const seen = (m: OfficeMember, state: BossState) =>
@@ -150,7 +152,7 @@ export function bossSnapshot(
   const fromLeads = leads.flatMap((facts): OfficeMember[] => {
     const state = bossOf(facts, live);
     if (state === null || seen(facts.member, state)) return [];
-    return [{ ...facts.member, project: nameOf(facts.member.cwd), boss: state }];
+    return [{ ...facts.member, project: leadNames[facts.member.id] ?? nameOf(facts.member.cwd), boss: state }];
   });
   const leadIds = new Set(leads.map((f) => f.member.id));
   const fromSolos = (solos ?? []).flatMap((m): OfficeMember[] => {
@@ -203,7 +205,8 @@ export interface WorkingProject extends OfficeWorking {
  * 有人在跑的团队（组长已在屋里汇报 / 等组员的不重复列）与有人在跑的单智能体项目；在跑多的在前。
  */
 export function workingProjects(
-  teams: readonly { leadId: string; cwd?: string | undefined }[],
+  /** name：团队显示名（同一文件夹多个团队时带区分名），没有时按文件夹名。 */
+  teams: readonly { leadId: string; cwd?: string | undefined; name?: string | undefined }[],
   crews: Readonly<Record<string, Crew>>,
   soloProjects: readonly SoloProject[],
   inRoom: ReadonlySet<string>,
@@ -213,7 +216,7 @@ export function workingProjects(
   for (const team of teams) {
     const crew = crews[team.leadId];
     if (crew === undefined || crew.running === 0 || inRoom.has(team.leadId)) continue;
-    out.push({ key: team.leadId, kind: "team", name: nameOf(team.cwd), running: crew.running, total: crew.total, leadOn: crew.leadOn, units: crew.units });
+    out.push({ key: team.leadId, kind: "team", name: team.name ?? nameOf(team.cwd), running: crew.running, total: crew.total, leadOn: crew.leadOn, units: crew.units });
   }
   for (const project of soloProjects) {
     if (project.running === 0) continue;

@@ -2,13 +2,13 @@
 
 Agent Teams 的 3D 可视化，以「办公室模式」呈现：侧边栏左下角「办公室」开启（唯一入口），办公室里「← 返回对话界面」关闭；开关、正在看的团队、对话栏宽度存在 localStorage（`dsh-config:office`），刷新后直接回到办公室。
 
-办公室挂在 `shell.overlay`，默认铺满窗口：左栏是组长动态（当前动作、待办进度、最近派活）/ 队伍卡片 / 成员详情，中间 3D 场景（组长头顶不冒气泡），顶部 HUD。点成员的「打开对话」切换当前会话，覆盖层收成左侧成员栏、3D 场景隐藏，右边是原生对话（原生中央列靠左内边距让出成员栏）；Esc 或「回到办公室」收起对话。项目显示名用文件夹对应工作区的标题（项目面板里 ✎ 改名，原生侧边栏同步），没有时用文件夹名，3D 墙上的招牌跟着变。顶栏「项目」面板：已有团队（每个文件夹一个，取最近组建的那个；同一文件夹重新组队后，记住的旧团队自动换成新团队，新团队在招到第一个成员后出现；记住的组长会话被删除时连续 3 次找不到就忘掉，回到默认选择）与「组建新团队」——列出还没有团队的工作区或「选择其他文件夹…」，点击后在该文件夹新开会话并发送项目经理提示词（`TEAM_PROMPT`）。界面全部自绘（无原生 select），沿用原生 `--dsw-*` 配色，带游戏 HUD 风格。
+办公室挂在 `shell.overlay`，默认铺满窗口：左栏是组长动态（当前动作、待办进度、最近派活）/ 队伍卡片 / 成员详情，中间 3D 场景（组长头顶不冒气泡），顶部 HUD。点成员的「打开对话」切换当前会话，覆盖层收成左侧成员栏、3D 场景隐藏，右边是原生对话（原生中央列靠左内边距让出成员栏）；Esc 或「回到办公室」收起对话。项目显示名用文件夹对应工作区的标题（项目面板里 ✎ 改名，原生侧边栏同步），没有时用文件夹名，3D 墙上的招牌跟着变。顶栏「项目」面板：已有团队（同一文件夹可以有多个团队，各是独立的组长会话，全部列出、互不取代；新团队在招到第一个成员后出现；记住哪个团队就停在哪个，记住的组长归档了就回到默认选择，组长会话被删除时连续 3 次找不到就忘掉）与「组建新团队」——列出全部工作区（还没有团队的在前、按钮「组建团队」；已有团队的注明「已有 N 个团队」、按钮「再组一队」）或「选择其他文件夹…」（文件夹里已有团队也照样新组），点击后在该文件夹新开会话并预填项目经理提示词（`TEAM_PROMPT`）。同一文件夹有多个团队时，团队名写成「项目名 · 区分名」：区分名是组长会话标题，没有标题或同文件夹里重名时按组建先后写「第 N 队」（`projects.ts` 的 `teamSuffixes`，只在没归档的团队之间算）；项目面板卡片、HUD 项目按钮、老板办公室的任务卡与「正在干活」都用这个名字，3D 墙上的招牌仍只写项目名。界面全部自绘（无原生 select），沿用原生 `--dsw-*` 配色，带游戏 HUD 风格。
 
 ## 结构
 
 | 文件 | 职责 |
 |---|---|
-| `src/agent-office.ts` | 宿主插件：`GET /dsh-config/office?lead=`（需 `x-dsh-config: agent-office`，带 ETag）、`POST /dsh-config/office/override`（手动指定岗位 / 人设 / 档位，存 `$DSH_HOME/dsh-config/office-overrides.json`）、`GET /dsh-config/office/teams`（组建过团队的会话列表，按最近活跃排序）、`GET /dsh-config/office/solo?ids=`（共享办公室入选者的详情）、`GET /dsh-config/office/leads?ids=`（老板办公室组长的判定事实）、`GET /dsh-config/office/scene.js`（ETag 协商缓存） |
+| `src/agent-office.ts` | 宿主插件：`GET /dsh-config/office?lead=`（需 `x-dsh-config: agent-office`，带 ETag）、`POST /dsh-config/office/override`（手动指定岗位 / 人设 / 档位，存 `$DSH_HOME/dsh-config/office-overrides.json`）、`GET /dsh-config/office/teams`（组建过团队的会话列表，按最近活跃排序，同一文件夹的多个团队都在，带 `formedAt`）、`GET /dsh-config/office/solo?ids=`（共享办公室入选者的详情）、`GET /dsh-config/office/leads?ids=`（老板办公室组长的判定事实）、`GET /dsh-config/office/scene.js`（ETag 协商缓存） |
 | `src/office/derive.ts` | 纯推导：会话事件 → 成员活动、当前动作、交流、任务（有单测） |
 | `src/office/boss.ts` | 老板办公室：组长「汇报 / 出错 / 等组员」的判定（宿主与浏览器共用） |
 | `src/office/classify.ts` | 模型 → 厂商 / 档位，名字 + 描述 → 岗位；改档位规则看 `FAST_PATTERNS` / `FLAGSHIP_PATTERNS` |

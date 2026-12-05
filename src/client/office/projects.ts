@@ -139,3 +139,38 @@ export function useBusyUnits(useSessions: UseSessions | undefined, units: Readon
   const key = useSessions?.((state) => [...busyUnits(state, units)].sort().join(",")) ?? "";
   return useMemo(() => new Set(key === "" ? [] : key.split(",")), [key]);
 }
+
+/** 团队在项目里的身份：文件夹、组长会话标题、组建时间。 */
+export interface TeamIdentity {
+  readonly leadId: string;
+  readonly cwd?: string | undefined;
+  readonly title?: string | undefined;
+  readonly formedAt?: number | undefined;
+}
+
+/**
+ * 同一文件夹里有多个团队时各自的区分名（纯函数）：组长会话标题；没有标题、或与同文件夹
+ * 别的团队重名时用组建先后「第 N 队」。文件夹里只有一个团队的不在结果里（只显示项目名）。
+ */
+export function teamSuffixes(teams: readonly TeamIdentity[]): Map<string, string> {
+  const byCwd = new Map<string, TeamIdentity[]>();
+  for (const team of teams) {
+    const key = team.cwd ?? `#${team.leadId}`;
+    byCwd.set(key, [...(byCwd.get(key) ?? []), team]);
+  }
+  const out = new Map<string, string>();
+  for (const group of byCwd.values()) {
+    if (group.length < 2) continue;
+    const ordered = [...group].sort((a, b) => (a.formedAt ?? 0) - (b.formedAt ?? 0) || a.leadId.localeCompare(b.leadId));
+    const count = new Map<string, number>();
+    for (const team of ordered) {
+      const title = team.title?.trim();
+      if (title) count.set(title, (count.get(title) ?? 0) + 1);
+    }
+    ordered.forEach((team, index) => {
+      const title = team.title?.trim();
+      out.set(team.leadId, title && count.get(title) === 1 ? title : `第 ${index + 1} 队`);
+    });
+  }
+  return out;
+}

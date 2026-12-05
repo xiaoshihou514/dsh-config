@@ -71,6 +71,17 @@ describe("老板办公室：以浏览器在跑状态为准", () => {
       ["M", "waiting", "shop"],
     ]);
   });
+  it("同一文件夹的多个团队：组长按团队显示名区分", () => {
+    const other: LeadFacts = { ...facts, member: { ...member, id: "M" }, memberIds: ["C"], membersRunning: false };
+    const snap = bossSnapshot([facts, other], { A: false, B: false, C: false }, () => "shop", [], {}, {
+      L: "shop · 后端重构",
+      M: "shop · 第 2 队",
+    });
+    expect(snap?.members.map((m) => [m.id, m.project])).toEqual([
+      ["L", "shop · 后端重构"],
+      ["M", "shop · 第 2 队"],
+    ]);
+  });
 });
 
 describe("老板办公室：单智能体也来汇报", () => {
@@ -118,6 +129,22 @@ describe("老板办公室：正在干活的项目", () => {
     expect(list.map((w) => [w.kind, w.name, w.running, w.total])).toEqual([
       ["solo", "n", 2, 2],
       ["team", "a", 1, 4],
+    ]);
+  });
+  it("同一文件夹的两个团队各列一项，用团队显示名", () => {
+    const list = workingProjects(
+      [
+        { leadId: "A", cwd: "/p/a", name: "a · 前端" },
+        { leadId: "B", cwd: "/p/a", name: "a · 后端" },
+      ],
+      { A: { total: 2, running: 1 }, B: { total: 3, running: 2 } },
+      [],
+      new Set(),
+      (cwd) => cwd?.split("/").pop() ?? "",
+    );
+    expect(list.map((w) => [w.key, w.name])).toEqual([
+      ["B", "a · 后端"],
+      ["A", "a · 前端"],
     ]);
   });
 });

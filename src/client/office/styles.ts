@@ -259,6 +259,7 @@ body[data-dsh-office] [class*="_centerCol"] {
 .dso-team-badge.ghost { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-tertiary); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2); }
 .dso-team-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 17px; }
 .dso-team-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dso-team-sub { color: var(--dsw-alias-label-secondary); font-weight: 500; }
 .dso-team-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .dso-pill {
   padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
