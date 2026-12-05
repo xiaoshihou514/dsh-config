@@ -9,7 +9,8 @@
  * 支持 provider：deepseek-official（官方峰谷计费）；zai-coding-cn（GLM
  * Coding Plan 包月套餐，按智谱国内站 API 牌价估算费用（非高峰 5 折积分）；
  * opencodex / openai-codex / github-copilot（按各家 API 美元牌价估算，固定
- * 汇率 7.2 折人民币，单一价无峰谷，未收录模型记 0）；其余订阅档
+ * 汇率 7.2 折人民币，无峰谷；有长上下文档、限时价、--fast 加价，未收录模型记 0，
+ * 牌价补上后历史上记 0 的用量在加载时补算）；其余订阅档
  * （OpenCode Free 等）费用恒为 0，只统计词元量。
  */
 
@@ -48,8 +49,8 @@ const SUBSCRIPTION_PROVIDERS = new Set([
 /**
  * 计价订阅档：按供应商 API 牌价**估算**费用（供「如果按量付费要花多少」
  * 参考）。人民币牌价：智谱 GLM Coding Plan（国内站）；美元牌价（按固定
- * 汇率折算）：opencodex / openai-codex / github-copilot 下的 claude、gpt、
- * grok、kimi 系模型，牌价表中没有的模型仍记 0。
+ * 汇率折算）：opencodex / openai-codex / github-copilot 下的模型（见 USD_PRICE），
+ * 牌价表中没有的模型仍记 0。
  */
 const PRICED_PROVIDERS = new Set(["zai-coding-cn"]);
 
@@ -63,55 +64,118 @@ const USD_PRICED_PROVIDERS = new Set([
 /** 美元兑人民币固定折算汇率（估算口径，不随行市浮动）。 */
 const USD_CNY = 7.2;
 
-/**
- * 美元牌价（美元 / 百万 tokens）：输入 / 缓存读 / 缓存写 / 输出。
- * 键取模型名末段（`opencodex/cursor/grok-4.7--fast` → `grok-4.7--fast`）。
- * 来源：platform.claude.com、developers.openai.com、docs.x.ai、Moonshot
- * 官方定价页（2026-11 标准/短上下文档）；缓存写统一取短时效档
- * （Anthropic 5 分钟 / OpenAI 30 分钟），无缓存写牌价的模型（xAI、Kimi、
- * codex-spark）按输入价计。
- *
- * `claude-sonnet-5-5`、`gpt-6.2-sol`、`gpt-6.2-astra` 三条于 2026-11-25
- * 对照官方定价页逐项核对后加入（standard 档）。注意 `claude-sonnet-5` 与
- * `claude-sonnet-5-5` 是两个模型、缓存读价不同（0.20 与 0.10），键按末段
- * 精确匹配，不要合并。
- */
-const USD_PRICE = {
-  "claude-opus-5-5": { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 },
-  "claude-sonnet-5": { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
-  "claude-sonnet-5-5": { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
-  "gpt-5.6-luna": { input: 0.2, cacheRead: 0.02, cacheWrite: 0.25, output: 1.2 },
-  "gpt-6-luna": { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
-  "gpt-5.6-terra": { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 12 },
-  "gpt-6.2-sol": { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
-  "gpt-6.2-astra": { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 },
-  "gpt-5.3-codex-spark": { input: 1.75, cacheRead: 0.175, cacheWrite: 1.75, output: 14 },
-  "grok-4.7": { input: 2, cacheRead: 0.5, cacheWrite: 2, output: 6 },
-  "grok-4.7--fast": { input: 4, cacheRead: 1, cacheWrite: 4, output: 12 },
-  "kimi-k3": { input: 3, cacheRead: 0.3, cacheWrite: 3, output: 15 },
-} as const;
+/** 一档美元牌价（美元 / 百万 tokens）：输入 / 缓存读 / 缓存写 / 输出。 */
+interface UsdRate {
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly output: number;
+}
 
-/** 模型键的末段（`opencodex/anthropic/claude-opus-5-5` → `claude-opus-5-5`）。 */
-function usdPriceOf(model: string) {
+/** 一个模型的美元牌价；`long`：单次请求的提示（输入 + 缓存读 + 缓存写）超过 `above` 词元时整次按长上下文价。 */
+interface UsdPrice extends UsdRate {
+  readonly long?: UsdRate & { readonly above: number };
+}
+
+const rate = (input: number, cacheRead: number, cacheWrite: number, output: number): UsdRate => ({ input, cacheRead, cacheWrite, output });
+const scale = (r: UsdRate, inputTimes: number, outputTimes = inputTimes): UsdRate =>
+  rate(r.input * inputTimes, r.cacheRead * inputTimes, r.cacheWrite * inputTimes, r.output * outputTimes);
+
+/** OpenAI 长上下文：输入、缓存读写 ×2，输出 ×1.5（阈值按模型，opencodex 目录 `pricing.overrides.min_prompt_tokens`）。 */
+const openai = (r: UsdRate, above: number): UsdPrice => ({ ...r, long: { ...scale(r, 2, 1.5), above } });
+/** xAI Grok 长上下文（提示 ≥ 200K）：全部 ×2。 */
+const grok = (r: UsdRate): UsdPrice => ({ ...r, long: { ...scale(r, 2), above: 200_000 } });
+
+/**
+ * 美元牌价（美元 / 百万 tokens）。键取模型名末段（`opencodex/cursor/grok-4.7` → `grok-4.7`），
+ * Copilot 的点号写法（`claude-sonnet-5.5`）先规整成横线（`claude-sonnet-5-5`）。
+ * 缓存写取短时效档（Anthropic 5 分钟 / OpenAI 30 分钟）；官方不列缓存写价的（xAI、Gemini、Kimi、
+ * Meta、MAI、Mistral、codex-spark）按输入价计。`--fast`（快速 / 优先处理）变体按标准价 ×2 现算
+ * （Anthropic fast mode、OpenAI Fast、xAI 优先处理都是 2 倍），不单列。
+ *
+ * 来源（2026-12-05 逐项核对）：platform.claude.com/docs/en/about-claude/pricing、
+ * developers.openai.com/api/docs/pricing、docs.grok.com/developers/pricing、aistudio.google.com/docs/pricing、
+ * platform.kimi.ai/docs/pricing/chat、dev.meta.ai/docs/pricing-rate-limits、GitHub Copilot 模型计价文档（MAI）。
+ * mistral-large-3 已于 2026-10-31 弃用，官方价目表已删，价格只有第三方（models.dev）数据，仅供估算。
+ * 注意 `claude-sonnet-5` 与 `claude-sonnet-5-5` 缓存读价不同（0.20 与 0.10），键按末段精确匹配，不要合并。
+ */
+const USD_PRICE: Readonly<Record<string, UsdPrice>> = {
+  "claude-fable-5": rate(10, 1, 12.5, 50),
+  "claude-fable-5-1": rate(10, 0.25, 12.5, 50),
+  "claude-fable-5-2": rate(8, 0.2, 10, 40),
+  "claude-opus-5": rate(5, 0.5, 6.25, 25),
+  "claude-opus-5-5": rate(4, 0.2, 5, 20),
+  "claude-sonnet-5": rate(2, 0.2, 2.5, 10),
+  "claude-sonnet-5-5": rate(2, 0.1, 2.5, 10),
+  "claude-haiku-5-5": { ...rate(0.1, 0.01, 0.125, 0.5), long: { ...rate(0.5, 0.05, 0.625, 2.5), above: 100_000 } },
+  "claude-haiku-4-5": rate(1, 0.1, 1.25, 5),
+  "gpt-6.2-astra": openai(rate(8, 0.4, 10, 40), 272_000),
+  "gpt-6.2-sol": openai(rate(2, 0.1, 2.5, 10), 500_000),
+  "gpt-6.1-sol": openai(rate(2, 0.1, 2.5, 10), 500_000),
+  "gpt-6.1-terra": openai(rate(1, 0.05, 1.25, 5), 500_000),
+  "gpt-6-astra": openai(rate(10, 1, 12.5, 50), 272_000),
+  "gpt-6-sol": openai(rate(2, 0.2, 2.5, 10), 272_000),
+  "gpt-6-luna": openai(rate(0.1, 0.01, 0.125, 0.5), 272_000),
+  "gpt-5.6-sol": openai(rate(5, 0.5, 6.25, 30), 272_000),
+  "gpt-5.6-terra": openai(rate(2, 0.2, 2.5, 12), 272_000),
+  "gpt-5.6-luna": openai(rate(0.2, 0.02, 0.25, 1.2), 272_000),
+  "gpt-5.3-codex-spark": rate(1.75, 0.175, 1.75, 14),
+  "grok-4.7": grok(rate(2, 0.5, 2, 6)),
+  "grok-4.6": grok(rate(2, 0.5, 2, 6)),
+  // Gemini 4 用元素名作正式产品名；Argon 已弃用（12-15 起转 Carbon 并按 Carbon 价），优惠价见 USD_PROMO
+  "gemini-4-carbon": rate(4, 0.2, 4, 20),
+  "gemini-4-argon": rate(4, 0.2, 4, 20),
+  "gemini-4-neon": rate(3, 0.15, 3, 15),
+  "gemini-4-hydrogen": rate(1.5, 0.075, 1.5, 7.5),
+  "gemini-3.8-flash": rate(1.5, 0.15, 1.5, 7.5),
+  "kimi-k3": rate(3, 0.3, 3, 15),
+  "kimi-k2.7-code": rate(0.95, 0.19, 0.95, 4),
+  "muse-spark-1.3": rate(1.25, 0.15, 1.25, 4.25),
+  "mai-code-2": rate(1, 0.05, 1, 5),
+  "mai-code-2-flash": rate(0.1, 0.01, 0.1, 0.5),
+  "mai-code-1.1-flash": rate(0.2, 0.02, 0.2, 1.2),
+  "mistral-large-3": rate(0.5, 0.05, 0.5, 1.5),
+};
+
+/** 限时价（官方公布了起止时间）：`until` 之前（不含）按 `price` 计，之后回到 USD_PRICE。 */
+const USD_PROMO: Readonly<Record<string, readonly { readonly until: number; readonly price: UsdPrice }[]>> = {
+  // Carbon / Argon 11-30 前优惠 2/10（缓存读按 0.05 倍输入）
+  "gemini-4-carbon": [{ until: Date.UTC(2026, 11, 1, 8), price: rate(2, 0.1, 2, 10) }],
+  "gemini-4-argon": [{ until: Date.UTC(2026, 11, 1, 8), price: rate(2, 0.1, 2, 10) }],
+  // 3.8 Flash 优惠价到 2026-12-31
+  "gemini-3.8-flash": [{ until: Date.UTC(2027, 0, 1, 8), price: rate(0.75, 0.075, 0.75, 3.75) }],
+  // MAI Code 2 系列促销价到 2027-05-17，之后翻倍
+  "mai-code-2": [{ until: Date.UTC(2027, 4, 18), price: rate(0.5, 0.025, 0.5, 2.5) }],
+  "mai-code-2-flash": [{ until: Date.UTC(2027, 4, 18), price: rate(0.05, 0.005, 0.05, 0.25) }],
+};
+
+/** 模型键的末段：`opencodex/anthropic/claude-opus-5-5` → `claude-opus-5-5`；Copilot 的 `claude-sonnet-5.5` → `claude-sonnet-5-5`。 */
+function usdKey(model: string): string {
   const slash = model.lastIndexOf("/");
-  return USD_PRICE[(slash === -1 ? model : model.slice(slash + 1)) as keyof typeof USD_PRICE];
+  const leaf = (slash === -1 ? model : model.slice(slash + 1)).toLowerCase();
+  return leaf.replace(/^(claude-[a-z]+-\d+)\.(\d+)/, "$1-$2");
+}
+
+/** 某时刻的美元牌价；`--fast` 变体按标准价 ×2（含长上下文档）；未收录返回 undefined（测试出口）。 */
+export function usdPriceOf(model: string, at = Date.now()): UsdPrice | undefined {
+  const key = usdKey(model);
+  const fast = key.endsWith("--fast");
+  const base = fast ? key.slice(0, -"--fast".length) : key;
+  const price = USD_PROMO[base]?.find((promo) => at < promo.until)?.price ?? USD_PRICE[base];
+  if (price === undefined || !fast) return price;
+  return { ...scale(price, 2), ...(price.long === undefined ? {} : { long: { ...scale(price.long, 2), above: price.long.above } }) };
 }
 
 /**
  * 智谱国内站（bigmodel.cn）API 牌价（元 / 百万 tokens）：缓存命中 / 未命中输入 / 输出。
  * 来源：docs.bigmodel.cn「API 定价」页与 Coding Plan 用量说明（非高峰积分
- *  5 折抵扣）。分档模型
- * （按输入长度分两档）按低档计。缓存存储当前限时免费，不计。
+ *  5 折抵扣）。分档模型（按输入长度分两档，如 glm-5-turbo 输入 ≥32K 为 1.8 / 7 / 26）
+ * 按低档计。缓存存储当前限时免费，不计。
  *
- * glm-5.4 是**估算价**，不是官方标价：它的按量付费 API 尚未开放
- * （docs.bigmodel.cn/cn/guide/models/glm-5.4：「模型 API 将在完成安全评估后
- * 开放」），只有 Coding Plan 积分抵扣系数（输入 4.6、缓存命中 1.1、输出
- * 16；对照 glm-5.3 的 6.9 / 1.7 / 24）。这里拿 glm-5.3 的官方 API 价按系数
- * 之比折算：缓存命中 2 × 1.1/1.7、输入 8 × 4.6/6.9、输出 28 × 16/24。
- * 官方公布 API 牌价后应替换为官方价。
+ * glm-5.4 的按量 API 价已公布（2026-12-05 核对），与 glm-5.3 相同；此前用积分系数折算的估算价作废。
  */
 const ZAI_PRICE = {
-  "glm-5.4": { hit: (2 * 1.1) / 1.7, miss: (8 * 4.6) / 6.9, output: (28 * 16) / 24 },
+  "glm-5.4": { hit: 2, miss: 8, output: 28 },
   "glm-5.3-flash": { hit: 0.23, miss: 0.8, output: 2.8 },
   "glm-5.3-flashx": { hit: 0.57, miss: 2, output: 7 },
   "glm-5.3": { hit: 2, miss: 8, output: 28 },
@@ -143,17 +207,28 @@ function isZaiPeak(time: number): boolean {
   return hour >= 14 && hour < 18;
 }
 
-/** 官方模型单价（元 / 百万 tokens）：高峰 / 闲时。 */
+/**
+ * DeepSeek 官方高峰单价（元 / 百万 tokens），闲时半价。来源：api-docs.deepseek.com/zh-cn/quick_start/pricing。
+ * V4.1 Flash 发布时（北京时间 2026-09-10 12:00 生效）flash 档降价，同时高峰改为只算工作日。
+ */
 const PEAK_PRICE = {
-  flash: { hit: 0.1, miss: 3, output: 9 },
+  flashV4: { hit: 0.1, miss: 3, output: 9 },
+  flash: { hit: 0.04, miss: 2, output: 8 },
   pro: { hit: 0.3, miss: 9, output: 27 },
 } as const;
+/** V4.1 Flash 新价与「只有工作日有高峰」的生效时刻。 */
+const DEEPSEEK_V41_AT = Date.UTC(2026, 8, 10, 4);
 /** 闲时为高峰半价。 */
 const OFF_RATIO = 0.5;
 
-/** 高峰时段按北京时间（UTC+8，无夏令时）：9:00-12:00、14:00-18:00。 */
+/**
+ * 高峰时段按北京时间（UTC+8，无夏令时）：9:00-12:00、14:00-18:00。V4.1 起只算周一至周五
+ * （法定节假日官方也算闲时，这里不认节假日，按工作日高峰计）。
+ */
 function isPeak(time: number): boolean {
-  const hour = new Date(time + 8 * 3_600_000).getUTCHours();
+  const beijing = new Date(time + 8 * 3_600_000);
+  if (time >= DEEPSEEK_V41_AT && (beijing.getUTCDay() === 0 || beijing.getUTCDay() === 6)) return false;
+  const hour = beijing.getUTCHours();
   return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
 }
 
@@ -176,8 +251,11 @@ function costOf(
   // 美元牌价估算档（opencodex / openai-codex / github-copilot 下的
   // claude、gpt、grok、kimi 系）：单一价、无峰谷；牌价表未收录记 0。
   if (USD_PRICED_PROVIDERS.has(provider) && zaiBareModel(model) === undefined) {
-    const price = usdPriceOf(model);
-    if (price === undefined) return { cost: 0, peakCost: 0, offCost: 0 };
+    const found = usdPriceOf(model, at);
+    if (found === undefined) return { cost: 0, peakCost: 0, offCost: 0 };
+    // 长上下文：这次请求的提示（输入 + 缓存读 + 缓存写）超过阈值时整次按长上下文价
+    const prompt = record.inputTokens + cacheRead + cacheWrite;
+    const price: UsdRate = found.long !== undefined && prompt > found.long.above ? found.long : found;
     const cost =
       ((record.inputTokens + cacheWrite) * price.input +
         cacheRead * price.cacheRead +
@@ -211,13 +289,14 @@ function costOf(
       ? { cost: base, peakCost: base, offCost: 0 }
       : { cost: base * 0.5, peakCost: 0, offCost: base * 0.5 };
   }
-  // 0.2.0 起官方 flash 模型更名为 deepseek-flash（原 deepseek-v4-flash），
-  // 两者按同一 flash 档峰谷价计。
+  // 0.2.0 起官方 flash 模型更名为 deepseek-flash（原 deepseek-v4-flash，现路由到 V4.1 Flash），
+  // 两者按同一 flash 档峰谷价计，V4.1 生效前按旧价。
+  const flash = at >= DEEPSEEK_V41_AT ? PEAK_PRICE.flash : PEAK_PRICE.flashV4;
   const price =
     model === "deepseek-v4-pro"
       ? PEAK_PRICE.pro
       : model === "deepseek-v4-flash" || model === "deepseek-flash"
-        ? PEAK_PRICE.flash
+        ? flash
         : undefined;
   if (price === undefined) return { cost: 0, peakCost: 0, offCost: 0 };
   const peak =
@@ -452,6 +531,59 @@ function normalizeModelBuckets(day: DaySummary): void {
   }
 }
 
+/**
+ * 补算历史上因牌价表没收录而记 0 的美元档用量（幂等：只动费用为 0 的桶 / 记录）。
+ * - 今天的逐条明细按记录现算（精确），差额加进当天各聚合桶；
+ * - 之前的日子只有「项目 × 模型」聚合，算不出单次请求的提示长度，所以只补没有长上下文档的模型
+ *   （如 Claude Fable、Opus），按当天正午的限时价计；有长上下文档的（GPT、Grok、Haiku 5.5）不补。
+ * 返回补了多少个桶 / 记录（测试出口）。
+ */
+function repriceUnpriced(file: UsageFile, todayKey: string): number {
+  let changed = 0;
+  const providerOf = (model: string) => model.slice(0, Math.max(0, model.indexOf("/")));
+  const addDelta = (day: DaySummary, project: string, model: string, delta: number) => {
+    for (const cell of [day.total, (day.byProject[project] ??= emptyCell()), (day.byModel[model] ??= emptyCell()), (day.cells[`${project}\u0000${model}`] ??= emptyCell())]) {
+      cell.cost += delta;
+    }
+  };
+  for (const record of file.today) {
+    if (record.cost !== 0 || !USD_PRICED_PROVIDERS.has(providerOf(record.model))) continue;
+    const { cost } = costOf(providerOf(record.model), record.model, record.at, record);
+    if (cost <= 0) continue;
+    record.cost = cost;
+    const day = file.days[dayKeyOf(record.at)];
+    if (day !== undefined) addDelta(day, record.project, record.model, cost);
+    changed++;
+  }
+  for (const [key, day] of Object.entries(file.days)) {
+    if (key === todayKey) continue;
+    const [y, m, d] = key.split("-").map(Number);
+    const noon = new Date(y!, m! - 1, d!, 12).getTime();
+    for (const [cellKey, cell] of Object.entries(day.cells)) {
+      if (cell.cost !== 0 || cell.calls === 0) continue;
+      const index = cellKey.indexOf("\u0000");
+      if (index === -1) continue;
+      const project = cellKey.slice(0, index);
+      const model = cellKey.slice(index + 1);
+      if (!USD_PRICED_PROVIDERS.has(providerOf(model)) || zaiBareModel(model) !== undefined) continue;
+      const price = usdPriceOf(model, noon);
+      if (price === undefined || price.long !== undefined) continue;
+      const cost =
+        ((cell.input + cell.cacheWrite) * price.input +
+          cell.cacheRead * price.cacheRead +
+          cell.cacheWrite * (price.cacheWrite - price.input) +
+          cell.output * price.output) /
+        1_000_000 *
+        USD_CNY;
+      if (cost <= 0) continue;
+      // cells 本身也在 addDelta 里加，所以这里不先改它
+      addDelta(day, project, model, cost);
+      changed++;
+    }
+  }
+  return changed;
+}
+
 async function load(path: string): Promise<UsageFile> {
   try {
     const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
@@ -494,13 +626,15 @@ async function load(path: string): Promise<UsageFile> {
         };
         normalizeModelBuckets(days[key]);
       }
-      return {
+      const file: UsageFile = {
         version: 2,
         days,
         today: Array.isArray(candidate.today)
           ? candidate.today.filter(isRecord)
           : [],
       };
+      repriceUnpriced(file, dayKeyOf(Date.now()));
+      return file;
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -522,7 +656,7 @@ async function save(path: string, value: UsageFile): Promise<void> {
 export const pricing = { costOf };
 
 /** 裸名模型桶归一（测试出口）。 */
-export const migration = { normalizeModelBuckets };
+export const migration = { normalizeModelBuckets, repriceUnpriced };
 
 // ===== 供应商状态代理（DeepSeek 余额 / 智谱套餐配额 / Copilot 配额）=====
 

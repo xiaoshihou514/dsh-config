@@ -14,6 +14,23 @@ describe("模型与岗位分类", () => {
     expect(tierOf("claude-fable-5-1")).toBe("flagship");
     expect(vendorOf("x", "muse-spark-1.3")).toBe("other");
   });
+  it("转售供应商的名字不参与认厂商（opencodex 里的 codex 不算 GPT）", () => {
+    expect(vendorOf("opencodex", "cursor/muse-spark-1.3")).toBe("other");
+    expect(vendorOf("opencodex", "github-copilot/mai-code-2")).toBe("other");
+    expect(vendorOf("opencodex", "daisy/mistral-large-3")).toBe("other");
+    expect(vendorOf("opencode-free", "nemotron-3.5-super-vl-free")).toBe("other");
+    expect(vendorOf("openai-codex", "codex-auto-review")).toBe("gpt");
+    expect(vendorOf("deepseek-official", "whatever")).toBe("deepseek");
+  });
+  it("gemini 里的「mini」不算快速档；独立的 mini、lightning 才算", () => {
+    expect(tierOf("cursor/gemini-4-neon")).toBe("flagship");
+    expect(tierOf("cursor/gemini-4-carbon")).toBe("flagship");
+    expect(tierOf("github-copilot/gemini-4-hydrogen")).toBe("fast");
+    expect(tierOf("gemini-3.8-flash")).toBe("fast");
+    expect(tierOf("gpt-5-mini")).toBe("fast");
+    expect(tierOf("o4-mini")).toBe("fast");
+    expect(tierOf("nemotron-3.5-lightning-free")).toBe("fast");
+  });
   it("按名字与描述识别岗位", () => {
     expect(roleKindOf("teammate", "backend-dev", "Rust/Tauri 后端")).toBe("backend");
     expect(roleKindOf("teammate", "frontend-dev", "Vue 前端")).toBe("frontend");

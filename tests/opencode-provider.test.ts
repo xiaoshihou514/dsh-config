@@ -61,12 +61,16 @@ describe("OpenCode v2 适配器", () => {
     const models = await createOpencodeAdapter().listModels(PROVIDER);
     expect(models.map((model) => model.id)).toEqual([
       "deepseek-v4.1-flash-free",
-      "glm-5.3-flash-free",
-      "mimo-v2.6-flash-free",
       "flint-40b-free",
-      "nemotron-3.5-super-vl-free",
+      "hy4-flash-free",
+      "iceman-free",
+      "mimo-v2.6-flash-free",
       "nemotron-3.5-lightning-free",
-      "beam-free",
+      "nemotron-3.5-super-vl-free",
+      "seaglass-alpha-free",
+      "subq-savant-1.4-free",
+      "tidepool-alpha-free",
+      "tinsel-alpha-free",
     ]);
     expect(models.every((model) => model.provider === PROVIDER)).toBe(true);
   });

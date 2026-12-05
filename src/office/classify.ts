@@ -39,25 +39,37 @@ const FAST_PATTERNS: readonly RegExp[] = [
   /sonnet/,
   /luna/,
   /terra/,
-  /mini/,
+  // 「gemini」里也有 mini：只认独立的 mini 段（gpt-5-mini、o4-mini）
+  /(^|[-/.])mini($|[-.\d])/,
   /nano/,
   /lite/,
   /turbo/,
   /-fast/,
   /(^|[-/])air($|[-.])/,
   /spark/,
+  /lightning/,
+  // Gemini 4 用元素名：Hydrogen 主打速度与成本（相当于以前的 Flash）；Carbon、Neon、Argon 算旗舰
+  /hydrogen/,
   /instant/,
   /small/,
 ];
 
+/**
+ * 转售多家模型的供应商：只按模型名认厂商，不拿供应商名兜底——否则 `opencodex` 里的「codex」
+ * 会把 muse-spark、mai-code、mistral 之类都认成 GPT。
+ */
+const RESELLERS = new Set(["opencodex", "opencode-free", "opencode", "cursor", "github-copilot", "copilot", "daisy", "openrouter"]);
+
 export function vendorOf(provider: string | undefined, model: string | undefined): Vendor {
-  const key = `${provider ?? ""}/${model ?? ""}`.toLowerCase();
   // 模型名优先：同一供应商（如 cursor、opencodex）会转售多家模型。
   const modelKey = (model ?? "").toLowerCase();
   for (const [vendor, pattern] of VENDOR_PATTERNS)
     if (pattern.test(modelKey)) return vendor;
+  // 模型名认不出时才看供应商（openai-codex、deepseek-official、zai-coding-cn 这类一家一供的）
+  const providerKey = (provider ?? "").toLowerCase();
+  if (providerKey === "" || RESELLERS.has(providerKey)) return "other";
   for (const [vendor, pattern] of VENDOR_PATTERNS)
-    if (pattern.test(key)) return vendor;
+    if (pattern.test(providerKey)) return vendor;
   return "other";
 }
 

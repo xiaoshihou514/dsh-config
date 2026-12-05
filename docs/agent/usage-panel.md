@@ -7,18 +7,21 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 ## 数据
 
 - 用量记录保存在 `$DSH_HOME/dsh-config/usage.json`（**v2 结构**：`days` 为按「自然日 ×（项目 × 模型）」提前聚合的桶（费用含峰谷拆分），`today` 仅保留当前自然日逐条明细，跨天自动折叠；v1 全量 `records` 首次加载时自动迁移为 v2）。
-- `deepseek-official` 的 `deepseek-v4-flash` / `deepseek-v4-pro` 按官方峰谷单价计费。
-- **美元牌价估算档（2026-11-13 起）**：`opencodex`、`openai-codex`、`github-copilot` 下的 claude / gpt / grok / kimi 系模型按各家 API 官方牌价**估算**费用——美元价 × 固定汇率 7.2 折人民币，单一价（峰谷规则不适用），费用字段为估算参考值。牌价（美元/百万词元：输入 / 缓存读 / 缓存写 / 输出；缓存写统一取短时效档，无缓存写牌价的按输入价计）：
-  - Anthropic：`claude-opus-5-5` 4 / 0.20 / 5 / 20；`claude-sonnet-5` 2 / 0.20 / 2.50 / 10（github-copilot 与 opencodex/cursor 线路同价）；`claude-sonnet-5-5` 2 / 0.10 / 2.50 / 10（与 sonnet-5 是两个模型，缓存读价不同；2026-11-25 对照官方定价页核对后加入）
-  - OpenAI：`gpt-5.6-luna` 0.20 / 0.02 / 0.25 / 1.20；`gpt-6-luna` 0.10 / 0.01 / 0.125 / 0.50；`gpt-5.6-terra` 2.00 / 0.20 / 2.50 / 12.00；`gpt-6.2-sol` 2.00 / 0.10 / 2.50 / 10.00、`gpt-6.2-astra` 8.00 / 0.40 / 10.00 / 40.00（standard 档短上下文；2026-11-25 对照官方定价页核对后加入）；`gpt-5.3-codex-spark` 按 `gpt-5.3-codex` 1.75 / 0.175 / 1.75 / 14.00（官方无 spark 条目）
-  - xAI（<200k prompt 档，DSH 单请求几乎不超 200k，统一用此档）：`grok-4.7` 2.00 / 0.50 / 2.00 / 6.00；`grok-4.7--fast`（Cursor fast 变体，标准价 2 倍）4.00 / 1.00 / 4.00 / 12.00
-  - Kimi（Moonshot 官方）：`kimi-k3` 3.00 / 0.30 / 3.00 / 15.00（缓存写价未公布，按输入价，与 zai 口径一致）
-  - 无牌价记 0 清单：`opencodex/nvidia/deepseek-ai-deepseek-v4.1-flash`、`opencodex/cloudflare-workers-ai/@cf-deepseek-ai-deepseek-v4.1-flash-1017` 等未收录模型（历史调用量个位数）。
-- 智谱 GLM 按国内站 API 牌价估算费用（元/百万词元，缓存命中/未命中输入/输出）：`glm-5.3-flash` 0.23/0.8/2.8、`glm-5.3-flashx` 0.57/2/7、`glm-5.3` 与 `glm-5.2` 2/8/28、`glm-5.1` 1.3/6/24、`glm-5-turbo` 1.2/5/22、`glm-5` 1/4/18。分档模型按低档计；未收录的 GLM 模型记 0。两条线路共用这一张表（`zaiBareModel` 剥掉供应商前缀后查表）：
+- `deepseek-official` 的 `deepseek-flash`（含旧名 `deepseek-v4-flash`）/ `deepseek-v4-pro` 按官方峰谷单价计费，见下文「DeepSeek 峰谷计费」。
+- **美元牌价估算档（2026-11-13 起）**：`opencodex`、`openai-codex`、`github-copilot` 下的模型按各家 API 官方牌价**估算**费用——美元价 × 固定汇率 7.2 折人民币，单一价（峰谷规则不适用），费用字段为估算参考值。表在 `usage-api.ts` 的 `USD_PRICE`（2026-12-05 逐项对照官方定价页补齐、核对）。口径：
+  - 单位美元/百万词元：输入 / 缓存读 / 缓存写 / 输出；缓存写取短时效档（Anthropic 5 分钟 / OpenAI 30 分钟），官方不列缓存写价的（xAI、Gemini、Kimi、Meta、MAI、Mistral）按输入价计。
+  - 键取模型名末段；Copilot 的点号写法（`claude-sonnet-5.5`、`claude-haiku-4.5`）先规整成横线再查。`claude-sonnet-5` 与 `claude-sonnet-5-5` 缓存读价不同（0.20 与 0.10），不要合并。
+  - `--fast` 变体（Anthropic fast mode、OpenAI Fast（原 priority processing）、xAI 优先处理）按标准价 ×2 现算，不单列。
+  - **长上下文**：单次请求的提示（输入 + 缓存读 + 缓存写）超过阈值时整次按长上下文价——OpenAI 输入与缓存读写 ×2、输出 ×1.5（阈值按模型：gpt-6.2-sol、gpt-6.1-sol、gpt-6.1-terra 为 500K，其余 272K，取自 opencodex 目录的 `pricing.overrides.min_prompt_tokens`）；Grok 超过 200K 全部 ×2；claude-haiku-5-5 超过 100K 为 0.5 / 0.05 / 0.625 / 2.5。
+  - **限时价**按记录时间切换（`USD_PROMO`）：gemini-4-carbon / argon 2026-12-01 前 2 / 10、之后 4 / 20；gemini-3.8-flash 2026 年底前 0.75 / 3.75、之后 1.5 / 7.5；mai-code-2 / mai-code-2-flash 促销价到 2027-05-17，之后翻倍。
+  - 收录：Claude（fable-5、fable-5-1、fable-5-2、opus-5、opus-5-5、sonnet-5、sonnet-5-5、haiku-5-5、haiku-4-5）、GPT（6.2-sol / astra、6.1-sol / terra、6-sol / astra / luna、5.6-sol / terra / luna、5.3-codex-spark）、Grok 4.6 / 4.7、Gemini 4（carbon、argon、neon、hydrogen）与 3.8-flash、Kimi K3 与 K2.7 Code、muse-spark-1.3、MAI Code（2、2-flash、1.1-flash）、mistral-large-3（已弃用，官方价目表已删，只有第三方价，仅供估算）。
+  - **补算历史**：牌价补上后，加载 `usage.json` 时把美元档里费用为 0 的用量补算（`repriceUnpriced`，幂等）：今天的逐条明细按记录精确补；之前的日子只有聚合，算不出单次提示长度，只补没有长上下文档的模型（如 Claude Fable、Opus），GPT、Grok、Haiku 5.5 的历史零费用不补。
+  - 无牌价记 0：`daisy/deepseek-v4-flash`（只有人民币价）、`opencodex/nvidia/…`、`cloudflare-workers-ai/…` 等未收录模型。
+- 智谱 GLM 按国内站 API 牌价估算费用（元/百万词元，缓存命中/未命中输入/输出）：`glm-5.3-flash` 0.23/0.8/2.8、`glm-5.3-flashx` 0.57/2/7、`glm-5.4`、`glm-5.3` 与 `glm-5.2` 2/8/28、`glm-5.1` 1.3/6/24、`glm-5-turbo` 1.2/5/22、`glm-5` 1/4/18。分档模型按低档计；未收录的 GLM 模型记 0。两条线路共用这一张表（`zaiBareModel` 剥掉供应商前缀后查表）：
   - 旧线路 `zai-coding-cn/glm-*`：2026-10-17 起计价，此前记 0、历史不回填；历史记录保留不迁移。
   - 新线路 `opencodex/zai/glm-*`（2026-11-24 起，智谱迁到 opencodex 代理下）：人民币价，**不乘美元汇率**；峰谷同样生效。
   - **峰谷口径**（两条线路一致）：工作日 14:00–18:00（北京时间）为高峰、按全额；其余时段与周末按 5 折（Coding Plan 非高峰积分 5 折抵扣）。峰/闲拆分记入 `peakCost` / `offCost`。
-  - **`glm-5.4` 是估算价，不是官方标价**：它的按量付费 API 尚未开放（docs.bigmodel.cn/cn/guide/models/glm-5.4「模型 API 将在完成安全评估后开放」），只有官方 Coding Plan 套餐概览页给出的积分抵扣系数——glm-5.4 输入 4.6、缓存命中 1.1、输出 16，对照 glm-5.3 的 6.9 / 1.7 / 24。估算价 = glm-5.3 的官方 API 价 × 两者系数之比：缓存命中 2 × 1.1/1.7 ≈ **1.29**，未命中输入 8 × 4.6/6.9 ≈ **5.33**，输出 28 × 16/24 ≈ **18.67**。官方公布 API 牌价后应替换为官方价。
+  - `glm-5.4` 的按量 API 价已公布（2026-12-05 核对），与 glm-5.3 相同（2 / 8 / 28）；此前按积分系数折算的估算价作废。
   - `glm-5.3-flash` 官方 11 月 24 日至 12 月 24 日有限时系数减半活动，按要求未纳入，仍按上表全价。
 - 其余订阅档（`opencode-free` 及同类免费/token-plan）费用记 0，只统计词元量；筛选标签为 `provider/model`（opencodex 为三段复合名，如 `opencodex/anthropic/claude-opus-5-5`）。
 - `opencodex` 2026-11-13 起纳入记账（此前该供应商所有事件被白名单丢弃，属漏记缺陷）；历史漏记部分已用一次性回填脚本补齐（脚本已删除，需要时从提交 f15b21e 取回 `scripts/backfill-usage.mjs`；必须在 dsh 停机时运行，宿主运行中会用内存状态覆盖外部修改）。
@@ -26,16 +29,17 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 - 记录以 `sessionId:turn:step` 去重；0.2.0 起 usage 直接挂在 `assistant/message` 事件数据上，逐条各记一条。
 - 前端每 15 秒轮询 `/dsh-config/usage` 刷新（该接口要求 `x-dsh-config: usage-calendar` 请求头）。
 
-## 计费（2026-08-17 生效）
+## DeepSeek 峰谷计费
 
-DeepSeek 官方 2026-08-17 起改用峰谷计价：高峰时段为北京时间 9:00-12:00、14:00-18:00，其余为闲时，闲时价格为高峰的一半（元 / 百万 tokens）：
+DeepSeek 官方 2026-08-17 起改用峰谷计价，闲时价格为高峰的一半（元 / 百万 tokens）。北京时间 2026-09-10 12:00 起 V4.1 Flash 上线（`deepseek-flash`，旧名 `deepseek-v4-flash` 路由到它）并降价，高峰也改为只算**工作日**（周一至周五 9:00-12:00、14:00-18:00；周末与法定节假日全天闲时——这里不认节假日，节假日按工作日计）：
 
-| 模型              | 缓存命中 高峰 / 闲时 | 未命中输入 高峰 / 闲时 | 输出 高峰 / 闲时 |
-| ----------------- | -------------------- | ---------------------- | ---------------- |
-| deepseek-v4-flash | 0.10 / 0.05          | 3.0 / 1.5              | 9.0 / 4.5        |
-| deepseek-v4-pro   | 0.30 / 0.15          | 9.0 / 4.5              | 27.0 / 13.5      |
+| 模型 | 生效 | 缓存命中 高峰 / 闲时 | 未命中输入 高峰 / 闲时 | 输出 高峰 / 闲时 |
+| --- | --- | --- | --- | --- |
+| deepseek-flash / deepseek-v4-flash | 2026-09-10 12:00 起 | 0.04 / 0.02 | 2.0 / 1.0 | 8.0 / 4.0 |
+| deepseek-v4-flash | 此前（每天都有高峰） | 0.10 / 0.05 | 3.0 / 1.5 | 9.0 / 4.5 |
+| deepseek-v4-pro | 不变 | 0.30 / 0.15 | 9.0 / 4.5 | 27.0 / 13.5 |
 
-前端 `isPeak()` 用 UTC+8（北京时区无夏令时）判定记录时间是否落在高峰窗口，每条记录按自身发生时间取对应单价；「实际费用」卡片同时展示高峰 / 闲时费用拆分。
+来源：api-docs.deepseek.com/zh-cn/quick_start/pricing 与 2026-09-10 的 V4.1 Flash 发布公告。宿主 `isPeak()` 用 UTC+8（北京时区无夏令时）判定，每条记录按自身发生时间取对应单价；「实际费用」卡片同时展示高峰 / 闲时费用拆分。
 
 ## 实现
 

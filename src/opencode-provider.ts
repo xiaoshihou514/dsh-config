@@ -118,27 +118,13 @@ interface OpencodeModel {
 
 /**
  * 内置兜底清单：后端不可达时目录不为空（可直接选中并触发自动拉起）。
- * 与 `GET /api/model?types=chat` 中的 `-free` 模型保持一致。
+ * 与 `GET /api/model?types=chat` 中的 `-free` 模型保持一致（2026-12-05 按该接口重新生成）。
  */
 const FALLBACK_MODELS: OpencodeModel[] = [
   {
     id: "deepseek-v4.1-flash-free",
     providerID: "opencode",
     name: "DeepSeek V4.1 Flash Free",
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-  },
-  {
-    id: "glm-5.3-flash-free",
-    providerID: "opencode",
-    name: "GLM-5.3-Flash Free",
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-  },
-  {
-    id: "mimo-v2.6-flash-free",
-    providerID: "opencode",
-    name: "MiMo-V2.6-Flash Free",
     contextWindow: 200_000,
     maxOutputTokens: 32_000,
   },
@@ -150,11 +136,25 @@ const FALLBACK_MODELS: OpencodeModel[] = [
     maxOutputTokens: 65_536,
   },
   {
-    id: "nemotron-3.5-super-vl-free",
+    id: "hy4-flash-free",
     providerID: "opencode",
-    name: "Nemotron 3.5 Super VL Free",
+    name: "Hy4 flash Free",
     contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+  },
+  {
+    id: "iceman-free",
+    providerID: "opencode",
+    name: "Iceman Free",
+    contextWindow: 262_144,
     maxOutputTokens: 131_072,
+  },
+  {
+    id: "mimo-v2.6-flash-free",
+    providerID: "opencode",
+    name: "MiMo-V2.6-Flash Free",
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
   },
   {
     id: "nemotron-3.5-lightning-free",
@@ -164,11 +164,39 @@ const FALLBACK_MODELS: OpencodeModel[] = [
     maxOutputTokens: 262_144,
   },
   {
-    id: "beam-free",
+    id: "nemotron-3.5-super-vl-free",
     providerID: "opencode",
-    name: "Beam Free",
+    name: "Nemotron 3.5 Super VL Free",
     contextWindow: 1_048_576,
     maxOutputTokens: 131_072,
+  },
+  {
+    id: "seaglass-alpha-free",
+    providerID: "opencode",
+    name: "Seaglass Alpha Free",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 131_072,
+  },
+  {
+    id: "subq-savant-1.4-free",
+    providerID: "opencode",
+    name: "SubQ Savant 1.4 Free",
+    contextWindow: 4_194_304,
+    maxOutputTokens: 4_194_304,
+  },
+  {
+    id: "tidepool-alpha-free",
+    providerID: "opencode",
+    name: "Tidepool Alpha Free",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 131_072,
+  },
+  {
+    id: "tinsel-alpha-free",
+    providerID: "opencode",
+    name: "Tinsel Alpha Free",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 524_288,
   },
 ];
 
