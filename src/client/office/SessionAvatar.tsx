@@ -75,7 +75,7 @@ function useDefaultModel(): ModelChoice | undefined {
 interface SessionsLike {
   readonly byId?: Readonly<Record<string, { readonly retainedBy?: { readonly mainView?: number } } | undefined>>;
   readonly projectionsBySession?: Readonly<
-    Record<string, { readonly values?: { readonly modelSelection?: { readonly next?: ModelChoice } } } | undefined>
+    Record<string, { readonly values?: { readonly modelSelection?: { readonly next?: ModelChoice | null } } } | undefined>
   >;
 }
 type UseSessions = <T>(selector: (state: SessionsLike | undefined) => T) => T;
@@ -95,7 +95,8 @@ function currentId(state: SessionsLike | undefined): string | undefined {
 function selectedKey(state: SessionsLike | undefined, sessionId: string | undefined): string {
   if (sessionId === undefined) return "";
   const next = state?.projectionsBySession?.[sessionId]?.values?.modelSelection?.next;
-  return next === undefined ? "" : `${next.provider}\u0000${next.model}`;
+  // 新会话（如终端会话）还没选过模型时 next 为 null
+  return next === undefined || next === null ? "" : `${next.provider}\u0000${next.model}`;
 }
 
 // ---------------------------------------------------------------- 组件
