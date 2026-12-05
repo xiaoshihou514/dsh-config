@@ -67,7 +67,9 @@ DeepSeek 官方 2026-08-17 起改用峰谷计价：高峰时段为北京时间 9
 - 占位：读取中 / 失败 / 未配置 / 不限量 / 宿主旧版都画灰环，中心放短词（读取中、不可用、未配置、不限量、—），具体原因进浮窗。
 - 悬停浮窗：
   - 命中判定挂在圆环外层方块上，按极坐标算（`ringHit`：距圆心 26~55 个 viewBox 单位算环带，dy<0 选上半环），环心数字区和环外不出浮窗。中心数字层必须 `pointer-events: none`，否则它 `inset: 0` 盖满整个 svg，事件到不了判定逻辑（fadf08c 之前的实际故障）。
-  - 浮窗内容逐行：「厂商 · 指标名」（加粗）/ 已用（有总量时为「已用 x / y（p%）」）/ 重置倒计时 / 附加说明（Cursor 附加窗口、智谱峰谷、Copilot 套餐）。
+  - 浮窗内容逐行：「厂商 · 指标名」（加粗）/ 已用（有总量时为「已用 x / y（p%）」）/ 重置时间 / 附加说明（Cursor 附加窗口、Claude 按模型的周限额、智谱峰谷、Copilot 套餐）。
+  - 重置时间（`resetLine` / `resetClock`）：「2天18时35分后重置（12月4日 周五 14:42）」——倒计时加本地具体时刻（今天 / 明天 / 「M月D日 周X」，跨年带年份）；已过点但数据还没刷新时写「已于 … 重置，等待刷新」；拿不到时「重置时间未知」。附加窗口与主窗口重置时刻不同（相差 ≥1 分钟）时在该行末尾另注「，… 重置」。
+  - 重置时刻来源（2026-12-01 补全，宿主 `normalizeOpencodexQuota`，统一成 epoch 毫秒，小于 1e12 的按秒换算）：各窗口先取 `quota.*ResetAt`；ChatGPT 的聚合报告顶层不带重置时刻，依次退到 `aggregation.<窗口>.nextRecoveryAt`、`aggregation.currentAccount.quota.*ResetAt`（后者单位是秒）。Claude 的 `displayWindows`（按模型的周限额，如 Fable）与 Cursor 的 `customWindows` 一样进 `extras`。Copilot 的 `quota_reset_date` 按 UTC 零点换算（`resetEpoch`，GitHub 每月 1 日 00:00 UTC 重置）。DeepSeek 余额没有重置概念。
   - 浮窗经 `createPortal` 挂到 `document.body`，`zIndex: 1100` 高于用量弹窗（1000），`width: max-content` 定宽后测量，贴近视口右/下缘时翻到光标另一侧；容器滚动时自动收起。
 - 复核方法：浏览器里用**真实光标坐标**（如 playwright `page.mouse.move`）验证，不要对 svg/path 直接派发事件——直接派发会绕过遮挡层，得出假阳性。
 

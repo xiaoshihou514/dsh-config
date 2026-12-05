@@ -782,23 +782,50 @@ export interface OpencodexQuota {
   providers: OpencodexProviderQuota[];
 }
 
+/**
+ * 重置时刻统一成 epoch 毫秒：opencodex 各来源单位不一（聚合里当前账号的
+ * `*ResetAt` 是秒），小于 1e12 的正数按秒换算；无效为 0。
+ */
+function epochMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return value < 1e12 ? value * 1000 : value;
+}
+
 /** 把 `opencodex provider quota --json` 报告精简成前端需要的窗口（测试出口）。 */
 export function normalizeOpencodexQuota(parsed: unknown): OpencodexQuota {
   if (parsed === null || typeof parsed !== "object") return { ok: false, reason: "parse", providers: [] };
   const reports = (parsed as { reports?: unknown }).reports;
   if (!Array.isArray(reports)) return { ok: false, reason: "parse", providers: [] };
-  const number = (value: unknown): number =>
-    typeof value === "number" && Number.isFinite(value) ? value : 0;
   const providers: OpencodexProviderQuota[] = [];
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
   for (const entry of reports) {
     if (entry === null || typeof entry !== "object") continue;
     const report = entry as {
       provider?: unknown;
       quota?: Record<string, unknown> | undefined;
+      aggregation?: unknown;
     };
     if (typeof report.provider !== "string" || report.quota === undefined)
       continue;
     const quota = report.quota;
+    // 多账号聚合（如 openai）的顶层 quota 不带重置时刻，要到 aggregation 里找：
+    // 先取窗口的 nextRecoveryAt（聚合口径），再取当前账号自己的 *ResetAt。
+    const aggregation = record(report.aggregation);
+    const accountQuota = record(record(aggregation?.["currentAccount"])?.["quota"]);
+    const windowKey = (id: string) => (id === "fiveHour" ? "fiveHour" : id === "weekly" ? "weekly" : "monthly");
+    const resetOf = (id: string, direct: unknown): number => {
+      const key = windowKey(id);
+      for (const candidate of [
+        direct,
+        record(aggregation?.[key])?.["nextRecoveryAt"],
+        accountQuota?.[`${key}ResetAt`],
+      ]) {
+        const at = epochMs(candidate);
+        if (at > 0) return at;
+      }
+      return 0;
+    };
     const windows: OpencodexWindow[] = [];
     const push = (
       id: string,
@@ -811,7 +838,7 @@ export function normalizeOpencodexQuota(parsed: unknown): OpencodexQuota {
         id,
         label,
         percent: Math.max(0, Math.min(100, percent)),
-        resetAt: number(resetAt),
+        resetAt: resetOf(id, resetAt),
       });
     };
     if (report.provider === "anthropic") {
@@ -832,16 +859,19 @@ export function normalizeOpencodexQuota(parsed: unknown): OpencodexQuota {
     }
     if (windows.length === 0) continue;
     const extras: OpencodexProviderQuota["extras"] = [];
-    const custom = quota.customWindows;
-    if (Array.isArray(custom)) {
+    // cursor 的 customWindows、anthropic 的 displayWindows（按模型的周限额，如 Fable）
+    // 都是同形的附加窗口：label / percent / resetAt。
+    for (const custom of [quota.customWindows, quota.displayWindows]) {
+      if (!Array.isArray(custom)) continue;
       for (const item of custom) {
         if (item === null || typeof item !== "object") continue;
         const extra = item as { label?: unknown; percent?: unknown; resetAt?: unknown };
         if (typeof extra.label !== "string") continue;
+        if (typeof extra.percent !== "number" || !Number.isFinite(extra.percent)) continue;
         extras.push({
           label: extra.label,
-          percent: Math.max(0, Math.min(100, number(extra.percent))),
-          resetAt: number(extra.resetAt),
+          percent: Math.max(0, Math.min(100, extra.percent)),
+          resetAt: epochMs(extra.resetAt),
         });
       }
     }

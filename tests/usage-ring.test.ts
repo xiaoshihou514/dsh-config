@@ -9,6 +9,9 @@ import {
   RING_HIT_OUTER,
   RING_SIZE,
   RING_TOP_ARC,
+  resetClock,
+  resetEpoch,
+  resetLine,
   windowTitle,
   zaiPeakStyle,
   zaiWindowKind,
@@ -130,7 +133,9 @@ describe("windowTitle 悬停文案", () => {
         used: 123_456,
         total: 1_000_000,
       }),
-    ).toBe("5小时限额\n已用 12.35万 / 100.00万（18%）\n1时5分后重置");
+    ).toBe(
+      `5小时限额\n已用 12.35万 / 100.00万（18%）\n1时5分后重置（${resetClock(Date.now() + 65 * 60_000)}）`,
+    );
     expect(windowTitle({ id: "weekly", label: "本周", percent: 55, resetAt: 0 })).toBe(
       "本周\n已用 55%\n重置时间未知",
     );
@@ -143,6 +148,29 @@ describe("windowTitle 悬停文案", () => {
     expect(
       windowTitle({ id: "fiveHour", label: "5小时限额", percent: 0, resetAt: 0, missing: true }),
     ).toBe("5小时限额\n接口未下发该窗口（按 0% 占位）");
+  });
+});
+
+describe("重置时刻", () => {
+  // 本地时区无关：都用本地构造的时刻。
+  const now = new Date(2026, 10, 20, 12, 0).getTime();
+
+  it("今天 / 明天 / 更远带日期与星期，跨年带年份", () => {
+    expect(resetClock(new Date(2026, 10, 20, 17, 5).getTime(), now)).toBe("今天 17:05");
+    expect(resetClock(new Date(2026, 10, 21, 8, 0).getTime(), now)).toBe("明天 08:00");
+    expect(resetClock(new Date(2026, 10, 26, 9, 30).getTime(), now)).toBe("11月26日 周四 09:30");
+    expect(resetClock(new Date(2027, 0, 1, 0, 0).getTime(), now)).toBe("2027年1月1日 周五 00:00");
+  });
+
+  it("倒计时附具体时刻；已过点时提示等待刷新", () => {
+    expect(resetLine(now + 90 * 60_000, now)).toBe("1时30分后重置（今天 13:30）");
+    expect(resetLine(now - 60_000, now)).toBe("已于 今天 11:59 重置，等待刷新");
+  });
+
+  it("Copilot 重置日按 UTC 零点", () => {
+    expect(resetEpoch("2027-01-01")).toBe(Date.UTC(2027, 0, 1));
+    expect(resetEpoch(undefined)).toBe(0);
+    expect(resetEpoch("bad")).toBe(0);
   });
 });
 

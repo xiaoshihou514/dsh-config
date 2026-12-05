@@ -1744,10 +1744,30 @@ export function windowTitle(window: RingWindow): string {
       ? `已用 ${cnDigits(window.used)} / ${cnDigits(window.total)}（${Math.round(window.percent)}%）`
       : `已用 ${Math.round(window.percent)}%`;
   const reset =
-    window.resetAt > 0
-      ? `${countdown(window.resetAt - Date.now())}后重置`
-      : "重置时间未知";
+    window.resetAt > 0 ? resetLine(window.resetAt) : "重置时间未知";
   return `${window.label}\n${used}\n${reset}${extra}`;
+}
+
+/** 「倒计时后重置（具体时刻）」；已过点（数据还没刷新）时只报时刻。 */
+export function resetLine(resetAt: number, now = Date.now()): string {
+  const clock = resetClock(resetAt, now);
+  return resetAt > now
+    ? `${countdown(resetAt - now)}后重置（${clock}）`
+    : `已于 ${clock} 重置，等待刷新`;
+}
+
+const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+
+/** 重置的本地时刻：今天 / 明天 / 「M月D日 周X」+ HH:mm（测试出口）。 */
+export function resetClock(at: number, now = Date.now()): string {
+  const date = new Date(at);
+  const hm = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const n = new Date(now);
+  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  if (target === new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime()) return `今天 ${hm}`;
+  if (target === new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1).getTime()) return `明天 ${hm}`;
+  const year = date.getFullYear() === n.getFullYear() ? "" : `${date.getFullYear()}年`;
+  return `${year}${date.getMonth() + 1}月${date.getDate()}日 周${WEEKDAYS[date.getDay()]} ${hm}`;
 }
 
 /**
@@ -2120,9 +2140,16 @@ function OpencodexQuotaCard({ data }: { data: OpencodexQuota | null }) {
     );
   // 配额里一家都没有：同样走下面的固定四位置渲染（全部「未配置」）。
   // cursor 的附加窗口并入下半环（整环）的悬停提示，不占卡面。
-  const extrasNote = (provider: OpencodexProviderQuota): string =>
+  // 附加窗口与主窗口同一时刻重置时不重复写（cursor），不同时（anthropic 按模型的周限额）另注重置时刻。
+  const extrasNote = (provider: OpencodexProviderQuota, mainResetAt: number): string =>
     provider.extras
-      .map((extra) => `${extra.label}：已用 ${Math.round(extra.percent)}%`)
+      .map((extra) => {
+        const reset =
+          extra.resetAt > 0 && Math.abs(extra.resetAt - mainResetAt) >= 60_000
+            ? `，${resetClock(extra.resetAt)} 重置`
+            : "";
+        return `${extra.label}：已用 ${Math.round(extra.percent)}%${reset}`;
+      })
       .join("\n");
   // 智谱：峰谷决定中心数字颜色，说明进悬停；5 小时窗口缺失时补 0% 占位
   // 保持双环形态。
@@ -2168,7 +2195,7 @@ function OpencodexQuotaCard({ data }: { data: OpencodexQuota | null }) {
               ...w,
               label: `${w.label}限额`,
               ...(provider.extras.length > 0 && w.id !== "fiveHour"
-                ? { extraNote: extrasNote(provider) }
+                ? { extraNote: extrasNote(provider, w.resetAt) }
                 : {}),
             }))}
           />
@@ -2197,10 +2224,10 @@ function copilotPlanLabel(plan: string): string {
   return known[plan] ?? plan;
 }
 
-/** 配额重置日（ISO 日期）到重置时刻（epoch ms，未知为 0）。 */
-function resetEpoch(resetDate: string | undefined): number {
+/** 配额重置日（ISO 日期）到重置时刻（epoch ms，未知为 0）：GitHub 按 UTC 零点重置（测试出口）。 */
+export function resetEpoch(resetDate: string | undefined): number {
   if (resetDate === undefined) return 0;
-  const start = new Date(`${resetDate}T00:00:00`).getTime();
+  const start = new Date(`${resetDate}T00:00:00Z`).getTime();
   return Number.isNaN(start) ? 0 : start;
 }
 

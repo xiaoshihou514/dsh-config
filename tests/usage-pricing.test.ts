@@ -360,11 +360,54 @@ describe("opencodex 配额映射与圆环布局", () => {
   it("anthropic 只有周窗口时映射为单窗口，越界百分比截断", () => {
     const quota = normalizeOpencodexQuota({
       reports: [
-        { provider: "anthropic", quota: { weeklyPercent: 120, weeklyResetAt: 5 } },
+        { provider: "anthropic", quota: { weeklyPercent: 120, weeklyResetAt: 1796410799369 } },
       ],
     });
     expect(quota.providers[0]?.windows).toEqual([
-      { id: "weekly", label: "本周", percent: 100, resetAt: 5 },
+      { id: "weekly", label: "本周", percent: 100, resetAt: 1796410799369 },
+    ]);
+  });
+
+  it("openai 聚合报告：顶层无重置时刻时取 aggregation 的 nextRecoveryAt，再退到当前账号（秒换算成毫秒）", () => {
+    const quota = normalizeOpencodexQuota({
+      reports: [
+        {
+          provider: "openai",
+          quota: { fiveHourPercent: 0, weeklyPercent: 94, updatedAt: 1 },
+          aggregation: {
+            fiveHour: { usedPercent: 0 },
+            weekly: { usedPercent: 94, nextRecoveryAt: 1796395368000 },
+            currentAccount: {
+              quota: { fiveHourResetAt: 1796173058, weeklyResetAt: 1796395999 },
+            },
+          },
+        },
+      ],
+    });
+    expect(quota.providers[0]?.windows).toEqual([
+      { id: "fiveHour", label: "5小时", percent: 0, resetAt: 1796173058000 },
+      { id: "weekly", label: "本周", percent: 94, resetAt: 1796395368000 },
+    ]);
+  });
+
+  it("anthropic 的 displayWindows（按模型的周限额）落入 extras，带重置时刻", () => {
+    const quota = normalizeOpencodexQuota({
+      reports: [
+        {
+          provider: "anthropic",
+          quota: {
+            weeklyPercent: 71,
+            weeklyResetAt: 1796410799369,
+            displayWindows: [
+              { label: "Fable", scope: "model", percent: 33, resetAt: 1796410800369 },
+              { label: "坏数据", percent: "x" },
+            ],
+          },
+        },
+      ],
+    });
+    expect(quota.providers[0]?.extras).toEqual([
+      { label: "Fable", percent: 33, resetAt: 1796410800369 },
     ]);
   });
 
