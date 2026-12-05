@@ -117,6 +117,18 @@ export interface OfficeMember {
   readonly delegating?: boolean | undefined;
   /** 老板办公室：组长来汇报的原因（见 `office/boss.ts`）。 */
   readonly boss?: "report" | "error" | "waiting" | undefined;
+  /** 终端会话（见 `office/terminal.ts`）：没有模型事件，人设与忙闲由终端里跑的程序决定。 */
+  readonly terminal?: OfficeTerminal | undefined;
+}
+
+/** 终端会话成员的终端现状。 */
+export interface OfficeTerminal {
+  /** 代表窗格的前台命令（提示符时是 shell 名）。 */
+  readonly foreground?: string | undefined;
+  /** 前台有程序在跑（不在提示符）。 */
+  readonly running: boolean;
+  /** 活着的窗格数。 */
+  readonly panes: number;
 }
 
 /** 成员之间（含你本人）的一次交流。`from`/`to` 是成员 id，你本人为 `"user"`。 */

@@ -566,13 +566,15 @@ class Agent {
     role.className = "dso-role";
     role.style.background = color;
     // 老板办公室里来汇报的单智能体不属于任何团队：标「单智能体」
-    role.textContent = m.boss !== undefined && m.role !== "lead" ? "单智能体" : ROLE_LABEL[m.roleKind];
+    role.textContent = m.terminal !== undefined ? "终端" : m.boss !== undefined && m.role !== "lead" ? "单智能体" : ROLE_LABEL[m.roleKind];
     const name = document.createElement("span");
     const sub = document.createElement("span");
     sub.className = "dso-sub";
     if (m.project !== undefined) {
       // 共享办公室 / 老板办公室：「角色名·项目名」；共享办公室的副标题是会话标题（老板办公室人多名牌常显，不加）
-      name.textContent = `${VENDOR_LABEL[m.vendor]}·${m.project}`;
+      // 终端会话：名牌写终端里在跑的程序（提示符时写「终端」）
+      const who = m.terminal === undefined ? VENDOR_LABEL[m.vendor] : m.terminal.running && m.terminal.foreground ? m.terminal.foreground : "终端";
+      name.textContent = `${who}·${m.project}`;
       const title = m.boss === undefined ? (m.description ?? "") : "";
       sub.textContent = title.length > 16 ? `${title.slice(0, 15)}…` : title;
       sub.style.display = title === "" ? "none" : "";

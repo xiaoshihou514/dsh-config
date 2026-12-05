@@ -18,6 +18,7 @@ import { InjectOnceCard } from "./InjectOnceCard.tsx";
 import { TurnNotify } from "./TurnNotify.tsx";
 import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, officeHost, settingsHost, nativeSettingsOpener } from "./office/OfficeShell.tsx";
 import { ComposerAvatar, HeroAvatar, avatarHost } from "./office/SessionAvatar.tsx";
+import { registerTerminal } from "./terminal/index.tsx";
 
 export const inject = ["slots"];
 
@@ -65,6 +66,8 @@ export function apply(ctx: Context): void {
   // 输入框左上角头像：列表槽位必须带 id，会话作用域（组件自取 sessionId 与 useSession）。
   ctx.slots.inject("conversation.input.overlay", () => ctx.slots.register({ name: "conversation.input.overlay", id: "dsh-config-avatar" }, ComposerAvatar));
   ctx.slots.inject("conversation.hero.brand.mark", () => ctx.slots.register({ name: "conversation.hero.brand.mark" }, HeroAvatar));
+  // 终端会话：主区域换成终端、侧边栏入口与标记。
+  registerTerminal(ctx);
   // 头像取全局默认模型。
   ctx.inject(["remote"], (scoped) => {
     const remote = (scoped as unknown as { remote: { session: { modelCatalog(): Promise<{ ok: boolean; value?: { default: { provider: string; model: string } } }> } } }).remote;

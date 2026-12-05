@@ -61,6 +61,24 @@ export function vendorOf(provider: string | undefined, model: string | undefined
   return "other";
 }
 
+/** 终端前台命令 → 厂商：命令行编程代理按出品方分；普通 shell 与不认识的程序为 other（兜帽旅人）。 */
+const COMMAND_VENDORS: readonly (readonly [Vendor, RegExp])[] = [
+  ["claude", /^claude/],
+  ["gpt", /^codex/],
+  ["gemini", /^gemini/],
+  ["kimi", /^kimi/],
+  ["qwen", /^qwen/],
+  ["grok", /^grok/],
+  ["glm", /^(glm|zai|zhipu|codegeex)/],
+  ["deepseek", /^deepseek/],
+];
+
+export function vendorOfCommand(command: string | null | undefined): Vendor {
+  const key = (command ?? "").toLowerCase();
+  for (const [vendor, pattern] of COMMAND_VENDORS) if (pattern.test(key)) return vendor;
+  return "other";
+}
+
 export function tierOf(model: string | undefined): Tier {
   const key = (model ?? "").toLowerCase();
   if (FLAGSHIP_PATTERNS.some((pattern) => pattern.test(key))) return "flagship";

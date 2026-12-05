@@ -1,0 +1,200 @@
+/**
+ * 终端会话的浏览器入口：
+ * - `conversation.hero.frame` 包装层：当前会话是终端会话时，用终端工作区替换「消息流 + 输入框」；
+ * - 侧边栏「新建会话」旁的「新建终端会话」按钮、工作区右键菜单里的同名项；
+ * - 侧边栏会话行前的终端标记（有输出时高亮）。
+ */
+
+import type { Context } from "@deepseek-ai/cordis";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { sessionBusy } from "../../terminal/protocol.ts";
+import { createTerminalSession, useTerminals } from "./store.ts";
+import { TerminalWorkspace } from "./TerminalWorkspace.tsx";
+import { installTerminalStyles } from "./styles.ts";
+
+interface WorkspaceItem {
+  readonly workspaceId: string;
+  readonly path: string;
+  readonly sessionIds?: readonly string[];
+}
+
+/** 宿主能力（由 apply 注入；没注入时按钮不显示）。 */
+interface TerminalHost {
+  listWorkspaces(): readonly WorkspaceItem[];
+  refreshSessions(): Promise<void>;
+  openSession(sessionId: string): void;
+}
+
+const terminalHost: { current: TerminalHost | undefined } = { current: undefined };
+
+/** 页面上当前打开的会话（主对话区的 `data-conversation-session`）。 */
+function currentSessionId(): string | undefined {
+  return document.querySelector("[data-conversation-content][data-conversation-session]")?.getAttribute("data-conversation-session") ?? undefined;
+}
+
+/** 新建终端会话并打开：指定工作区，或当前会话所在工作区，或最近的工作区。 */
+export async function openNewTerminal(target?: { workspaceId?: string }): Promise<void> {
+  const host = terminalHost.current;
+  if (host === undefined) throw new Error("工作区服务未就绪");
+  let workspaceId = target?.workspaceId;
+  if (workspaceId === undefined) {
+    const current = currentSessionId();
+    const items = host.listWorkspaces();
+    workspaceId = (current === undefined ? undefined : items.find((w) => w.sessionIds?.includes(current))?.workspaceId) ?? items[0]?.workspaceId;
+  }
+  const sessionId = await createTerminalSession(workspaceId === undefined ? {} : { workspaceId });
+  await host.refreshSessions().catch(() => {});
+  host.openSession(sessionId);
+}
+
+/** 从包装层自己的位置读所在对话区的会话 id，并跟着它变。 */
+function useHostSession(anchor: RefObject<HTMLElement | null>): string | undefined {
+  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const body = anchor.current?.closest("[data-conversation-session]") ?? anchor.current?.closest("[data-conversation-content]");
+    if (body === null || body === undefined) return;
+    const read = () => setSessionId(body.getAttribute("data-conversation-session") ?? undefined);
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(body, { attributes: true, attributeFilter: ["data-conversation-session"] });
+    return () => observer.disconnect();
+  }, [anchor]);
+  return sessionId;
+}
+
+/** `conversation.hero.frame` 包装层。 */
+export function TerminalFrame({ children }: { hero: boolean; children?: ReactNode }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const sessionId = useHostSession(anchor);
+  const isTerminal = useTerminals((s) => sessionId !== undefined && s.byId.has(sessionId));
+  return (
+    <>
+      <span ref={anchor} hidden data-dsh-config="terminal-anchor" />
+      {isTerminal && sessionId !== undefined ? <TerminalWorkspace key={sessionId} sessionId={sessionId} /> : children}
+    </>
+  );
+}
+
+function TerminalGlyph({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M4.5 6l2 2-2 2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M8 10.5h3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 侧边栏会话行前：终端会话的标记（任一窗格最近有输出时高亮）。 */
+export function TerminalRowMark({ sessionId }: { sessionId: string }) {
+  installTerminalStyles();
+  const state = useTerminals((s) => {
+    const info = s.byId.get(sessionId);
+    return info === undefined ? "none" : sessionBusy(info) ? "busy" : "idle";
+  });
+  if (state === "none") return null;
+  return (
+    <span className={`dsct-row-mark${state === "busy" ? " busy" : ""}`} title={state === "busy" ? "终端会话 · 有输出" : "终端会话"}>
+      <TerminalGlyph size={13} />
+    </span>
+  );
+}
+
+/** 「新建会话」旁的「新建终端会话」按钮（hoc：原按钮照常渲染）。 */
+export function NewTerminalAction({ wide, children }: { wide: boolean; children?: ReactNode }) {
+  installTerminalStyles();
+  const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(terminalHost.current !== undefined);
+  useEffect(() => {
+    if (ready) return;
+    const timer = setInterval(() => {
+      if (terminalHost.current !== undefined) setReady(true);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [ready]);
+  return (
+    <>
+      {children}
+      {ready && (
+        <button
+          type="button"
+          className={`dsct-new${wide ? " wide" : ""}`}
+          aria-label="新建终端会话"
+          title="新建终端会话（在当前工作区开 shell，可跑命令行编程代理）"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            openNewTerminal()
+              .catch((error: unknown) => window.alert(`新建终端会话失败：${error instanceof Error ? error.message : String(error)}`))
+              .finally(() => setBusy(false));
+          }}
+        >
+          <TerminalGlyph size={wide ? 16 : 18} />
+        </button>
+      )}
+    </>
+  );
+}
+
+/** 注册槽位、右键菜单与宿主能力。 */
+export function registerTerminal(ctx: Context): void {
+  const slots = ctx.slots as unknown as {
+    inject(name: string, factory: () => unknown): void;
+    register(options: Record<string, unknown>, component: unknown): unknown;
+  };
+  slots.inject("conversation.hero.frame", () =>
+    slots.register({ name: "conversation.hero.frame", id: "dsh-config-terminal" }, TerminalFrame),
+  );
+  slots.inject("sidebar.session.action", () =>
+    slots.register({ name: "sidebar.session.action", id: "dsh-config-terminal" }, NewTerminalAction),
+  );
+  slots.inject("sidebar.session.row.leading", () =>
+    slots.register({ name: "sidebar.session.row.leading", id: "dsh-config-terminal" }, TerminalRowMark),
+  );
+  ctx.inject(["uiWorkspace", "workspaces", "sessions"], (scoped) => {
+    const services = scoped as unknown as {
+      uiWorkspace: { openSession(target: unknown): void };
+      workspaces: { list: { getSnapshot(): { items: readonly WorkspaceItem[] } } };
+      sessions: { refresh(): Promise<void> };
+    };
+    terminalHost.current = {
+      listWorkspaces: () => services.workspaces.list.getSnapshot().items,
+      refreshSessions: () => services.sessions.refresh(),
+      openSession: (id) => services.uiWorkspace.openSession(id),
+    };
+    scoped.effect(() => () => {
+      terminalHost.current = undefined;
+    }, "dsh-config: terminal host");
+  });
+  ctx.inject(["contextMenus"], (scoped) => {
+    const menus = (scoped as unknown as {
+      contextMenus: {
+        register(contribution: {
+          id: string;
+          target: string;
+          order: number;
+          resolve(target: { workspaceId: string }): readonly { id: string; label: string; run: () => void | Promise<void> }[];
+        }): () => void;
+      };
+    }).contextMenus;
+    scoped.effect(
+      () =>
+        menus.register({
+          id: "dsh-config.terminal.new",
+          target: "workspace",
+          order: 50,
+          resolve: ({ workspaceId }) => [
+            {
+              id: "new-terminal",
+              label: "新建终端会话",
+              run: () =>
+                openNewTerminal({ workspaceId }).catch((error: unknown) =>
+                  window.alert(`新建终端会话失败：${error instanceof Error ? error.message : String(error)}`),
+                ),
+            },
+          ],
+        }),
+      "dsh-config: terminal workspace menu",
+    );
+  });
+}

@@ -1,6 +1,21 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defineConfig } from "tsdown";
 
 const clientExternals = ["react", "react/jsx-runtime", "react-dom"];
+
+/** `virtual:xterm-css`：xterm 自带样式的文本（终端视图注入页面；tsdown 不处理 .css 导入）。 */
+const xtermCss = {
+  name: "xterm-css",
+  resolveId(id: string) {
+    return id === "virtual:xterm-css" ? "\0xterm-css" : null;
+  },
+  load(id: string) {
+    if (id !== "\0xterm-css") return null;
+    const file = join(process.cwd(), "node_modules/@xterm/xterm/css/xterm.css");
+    return { code: `export default ${JSON.stringify(readFileSync(file, "utf8"))};`, moduleType: "js" as const };
+  },
+};
 
 export default defineConfig([
   {
@@ -14,6 +29,7 @@ export default defineConfig([
       "session-activity": "src/session-activity.ts",
       "agent-office": "src/agent-office.ts",
       "team-model": "src/team-model.ts",
+      "terminal-host": "src/terminal-host.ts",
     },
     dts: true,
     fixedExtension: false,
@@ -33,6 +49,19 @@ export default defineConfig([
     splitting: false,
     minify: true,
     noExternal: () => true,
+  },
+  {
+    // 终端窗格视图：浏览器 ESM（xterm），由宿主路由按需提供，不进主 client bundle。
+    entry: { "terminal-view": "src/terminal-view/index.ts" },
+    outDir: "lib",
+    format: "esm",
+    platform: "browser",
+    dts: false,
+    clean: false,
+    splitting: false,
+    minify: true,
+    noExternal: () => true,
+    plugins: [xtermCss],
   },
   {
     entry: { client: "src/client/index.ts" },

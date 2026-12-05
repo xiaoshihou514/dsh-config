@@ -18,3 +18,5 @@
       name: dsh-config/agent-office
     - id: dsh-config-team-model
       name: dsh-config/team-model
+    - id: dsh-config-terminal
+      name: dsh-config/terminal-host

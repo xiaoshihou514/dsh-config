@@ -271,6 +271,12 @@ function useTeamName(teams: readonly TeamEntry[] | null): (team: TeamEntry) => r
   return (team) => [nameOf(team.cwd), suffixes.get(team.leadId)];
 }
 
+/** 终端会话成员的显示名：在跑的程序，或「终端」；不是终端会话为 undefined。 */
+function terminalLabel(m: OfficeMember): string | undefined {
+  if (m.terminal === undefined) return undefined;
+  return m.terminal.running && m.terminal.foreground !== undefined ? m.terminal.foreground : "终端";
+}
+
 const joinTeamName = ([name, suffix]: readonly [string, string | undefined]) => (suffix === undefined ? name : `${name} · ${suffix}`);
 
 /**
@@ -556,6 +562,8 @@ function Office({
   const hostDelegating = [
     ...(snapshot?.members ?? []).filter((m) => m.delegating === true).map((m) => m.id),
     ...(solo.snapshot?.members ?? []).filter((m) => m.delegating === true).map((m) => m.id),
+    // 终端会话：原生状态永远「没在跑」，忙闲以终端输出为准
+    ...(solo.snapshot?.members ?? []).filter((m) => m.terminal !== undefined && m.busy).map((m) => m.id),
     ...(leadFacts.leads ?? []).flatMap((f) => f.delegatingIds ?? []),
   ];
   const hostKey = hostDelegating.sort().join(",");
@@ -1839,8 +1847,8 @@ function SharedPanel({
                     <Avatar api={api} member={m} size={44} />
                     <span className="dso-card-text">
                       <span className="dso-card-name">
-                        <b>{VENDOR_LABEL[m.vendor]}</b>
-                        <span className="dso-role-tag">{m.tier === "flagship" ? "★ 旗舰" : "⚡ 快速"}</span>
+                        <b>{terminalLabel(m) ?? VENDOR_LABEL[m.vendor]}</b>
+                        <span className="dso-role-tag">{m.terminal !== undefined ? "▸ 终端" : m.tier === "flagship" ? "★ 旗舰" : "⚡ 快速"}</span>
                       </span>
                       <span className="dso-card-sub dso-ellipsis" title={m.description}>
                         {m.description ?? m.name}
@@ -1851,8 +1859,8 @@ function SharedPanel({
                       </span>
                     </span>
                   </button>
-                  <button type="button" className="dso-card-chat" title="在右侧打开对话" onClick={() => onOpen(m.id)}>
-                    💬
+                  <button type="button" className="dso-card-chat" title={m.terminal !== undefined ? "在右侧打开终端" : "在右侧打开对话"} onClick={() => onOpen(m.id)}>
+                    {m.terminal !== undefined ? "⌨" : "💬"}
                   </button>
                 </div>
               );
@@ -1911,7 +1919,9 @@ function TeamPanel({
                     <span className="dso-role-tag">{ROLE_LABEL[m.roleKind]}</span>
                   </span>
                   <span className="dso-card-sub">
-                    {VENDOR_LABEL[m.vendor]} {m.tier === "flagship" ? "★" : "⚡"} {TIER_LABEL[m.tier]}
+                    {m.terminal !== undefined
+                      ? `▸ 终端 · ${terminalLabel(m)}`
+                      : `${VENDOR_LABEL[m.vendor]} ${m.tier === "flagship" ? "★" : "⚡"} ${TIER_LABEL[m.tier]}`}
                   </span>
                   <span className="dso-card-status">
                     <span className="dso-led" />
@@ -1919,8 +1929,8 @@ function TeamPanel({
                   </span>
                 </span>
               </button>
-              <button type="button" className="dso-card-chat" title="在右侧打开对话" onClick={() => onOpen(m.id)}>
-                💬
+              <button type="button" className="dso-card-chat" title={m.terminal !== undefined ? "在右侧打开终端" : "在右侧打开对话"} onClick={() => onOpen(m.id)}>
+                {m.terminal !== undefined ? "⌨" : "💬"}
               </button>
             </div>
           );
@@ -2363,7 +2373,7 @@ function MemberPanel({
       {member.error && <div className="dso-error">{member.error}</div>}
       <div className="dso-actions">
         <button type="button" className="dso-btn primary" onClick={onOpen}>
-          💬 打开对话
+          {member.terminal !== undefined ? "⌨ 打开终端" : "💬 打开对话"}
         </button>
         <button type="button" className="dso-btn" onClick={onFocus}>
           ◎ 在场景中定位
