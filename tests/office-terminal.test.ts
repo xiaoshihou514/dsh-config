@@ -39,6 +39,7 @@ describe("终端命令 → 人设", () => {
     expect(vendorOfCommand("gemini-cli")).toBe("gemini");
     expect(vendorOfCommand("kimi")).toBe("kimi");
     expect(vendorOfCommand("qwen")).toBe("qwen");
+    expect(vendorOfCommand("agy")).toBe("gemini");
     expect(vendorOfCommand("opencode")).toBe("other");
     expect(vendorOfCommand("fish")).toBe("other");
     expect(vendorOfCommand(undefined)).toBe("other");
@@ -63,21 +64,53 @@ describe("终端会话的忙闲", () => {
 });
 
 describe("办公室成员改写", () => {
-  it("跑着 claude 且有输出：Claude 人设、在干活、当前动作是它，不带「一轮结束」", () => {
+  it("跑着 claude 但没认出模型：按命令给 Claude 人设、在干活、当前动作是它，不带「一轮结束」", () => {
     const member = terminalMember(
       blankMember,
-      info([pane({ id: "a", foreground: "claude", running: true, lastOutputAt: NOW - 1_000 })]),
+      info([pane({ id: "a", foreground: "claude", running: true, lastOutputAt: NOW - 1_000, agent: { command: "claude", running: true } })]),
       NOW,
     );
     expect(member.vendor).toBe("claude");
     expect(member.busy).toBe(true);
     expect(member.current).toMatchObject({ kind: "tool", category: "shell", tool: "claude", label: "claude 运行中" });
     expect(member.lastTurn).toBeUndefined();
-    expect(member.terminal).toEqual({ foreground: "claude", running: true, panes: 1 });
+    expect(member.terminal).toEqual({ foreground: "claude", running: true, panes: 1, agent: { command: "claude", model: undefined, running: true } });
     expect(member.lastActiveAt).toBe(NOW - 1_000);
   });
 
-  it("回到提示符：兜帽旅人、空闲、没有当前动作", () => {
+  it("认出模型：人设、档位、推理强度按模型；当前动作写模型", () => {
+    const sonnet = terminalMember(
+      blankMember,
+      info([pane({ id: "a", foreground: "claude", running: true, lastOutputAt: NOW - 1_000, agent: { command: "claude", model: "Sonnet 5.5", effort: "high", running: true } })]),
+      NOW,
+    );
+    expect([sonnet.vendor, sonnet.tier, sonnet.model, sonnet.reasoningEffort]).toEqual(["claude", "fast", "Sonnet 5.5", "high"]);
+    expect(sonnet.current?.label).toBe("claude · Sonnet 5.5 运行中");
+    // agy 里选了 Claude 模型：人设跟模型走，不跟命令走
+    const agyClaude = terminalMember(
+      blankMember,
+      info([pane({ id: "a", foreground: "agy", running: true, agent: { command: "agy", model: "Claude Opus 5.5", running: true } })]),
+      NOW,
+    );
+    expect([agyClaude.vendor, agyClaude.tier]).toEqual(["claude", "flagship"]);
+    const codex = terminalMember(
+      blankMember,
+      info([pane({ id: "a", foreground: "codex", running: true, agent: { command: "codex", model: "GPT-6.2-Sol", running: true } })]),
+      NOW,
+    );
+    expect([codex.vendor, codex.tier]).toEqual(["gpt", "flagship"]);
+  });
+
+  it("回到提示符：仍按最近跑过的代理与模型给人设，但空闲、没有当前动作", () => {
+    const member = terminalMember(
+      blankMember,
+      info([pane({ id: "a", lastOutputAt: NOW - 60_000, agent: { command: "codex", model: "GPT-6.2-Sol", running: false } })]),
+      NOW,
+    );
+    expect([member.vendor, member.busy, member.current, member.model]).toEqual(["gpt", false, undefined, "GPT-6.2-Sol"]);
+  });
+
+  it("从没跑过代理：兜帽旅人", () => {
     const member = terminalMember(blankMember, info([pane({ id: "a", lastOutputAt: NOW - 60_000 })]), NOW);
     expect(member.vendor).toBe("other");
     expect(member.busy).toBe(false);
@@ -85,9 +118,21 @@ describe("办公室成员改写", () => {
     expect(member.model).toBe("fish");
   });
 
+  it("多个窗格：正在跑的代理优先于别的窗格跑过的", () => {
+    const member = terminalMember(
+      blankMember,
+      info([
+        pane({ id: "a", lastOutputAt: NOW - 100, agent: { command: "claude", model: "Opus 5.5", running: false } }),
+        pane({ id: "b", foreground: "agy", running: true, lastOutputAt: NOW - 5_000, agent: { command: "agy", model: "Gemini 4 Neon", running: true } }),
+      ]),
+      NOW,
+    );
+    expect(member.vendor).toBe("gemini");
+  });
+
   it("手动指定的人设保留", () => {
     const pinned: OfficeMember = { ...blankMember, vendor: "kimi", overridden: { role: false, vendor: true, tier: false } };
-    const member = terminalMember(pinned, info([pane({ id: "a", foreground: "claude", running: true })]), NOW);
+    const member = terminalMember(pinned, info([pane({ id: "a", foreground: "claude", running: true, agent: { command: "claude", running: true } })]), NOW);
     expect(member.vendor).toBe("kimi");
     expect(member.detected?.vendor).toBe("claude");
   });

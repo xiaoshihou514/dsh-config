@@ -22,6 +22,20 @@ export interface PaneInfo {
   readonly lastOutputAt?: number | undefined;
   /** 程序设置的窗口标题（OSC 0/2）。 */
   readonly title?: string | undefined;
+  /**
+   * 这个窗格最近跑的命令行编程代理（claude、codex、agy…）与从屏幕认出的模型。
+   * 代理退出、回到提示符后仍保留（`running` 为假），直到跑别的代理。
+   */
+  readonly agent?: PaneAgent | undefined;
+}
+
+export interface PaneAgent {
+  readonly command: string;
+  /** 界面上写的模型名（认不出为 undefined）。 */
+  readonly model?: string | undefined;
+  readonly effort?: string | undefined;
+  /** 代理此刻在前台。 */
+  readonly running: boolean;
 }
 
 export interface TerminalSessionInfo {
@@ -72,6 +86,17 @@ export const BUSY_WINDOW_MS = 10_000;
 /** 终端会话是否在干活（任一窗格最近有输出）。 */
 export function sessionBusy(info: TerminalSessionInfo, now = Date.now()): boolean {
   return info.panes.some((p) => p.alive && p.lastOutputAt !== undefined && now - p.lastOutputAt <= BUSY_WINDOW_MS);
+}
+
+/**
+ * 决定人设的代理：正在跑的代理优先（其中最近有输出的优先），其次代表窗格最近跑过的，
+ * 再次任一窗格最近跑过的；都没有为 undefined。
+ */
+export function sessionAgent(info: TerminalSessionInfo): PaneAgent | undefined {
+  const alive = info.panes.filter((p) => p.alive && p.agent !== undefined);
+  const running = alive.filter((p) => p.agent!.running).sort((a, b) => (b.lastOutputAt ?? 0) - (a.lastOutputAt ?? 0));
+  if (running[0] !== undefined) return running[0].agent;
+  return leadingPane(info)?.agent ?? alive[0]?.agent;
 }
 
 /**

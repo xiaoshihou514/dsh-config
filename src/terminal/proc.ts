@@ -50,6 +50,9 @@ export function commandName(argv: readonly string[]): string | null {
 export interface PaneProcess {
   /** 前台命令名；在提示符时是 shell 本身的名字。 */
   readonly foreground: string | null;
+  /** 前台进程组组长的 pid 与完整 argv（有命令在跑时才有）。 */
+  readonly foregroundPid?: number | undefined;
+  readonly argv?: readonly string[] | undefined;
   /** 前台不是 shell（有命令在跑）。 */
   readonly running: boolean;
   /** shell 的当前目录（读不到为 null）。 */
@@ -66,5 +69,25 @@ export async function readPaneProcess(shellPid: number, shellName: string): Prom
   }
   const cmdline = await readFile(`/proc/${tpgid}/cmdline`, "utf8").catch(() => null);
   const argv = cmdline === null ? [] : cmdline.split("\0").filter((part, i, all) => part !== "" || i < all.length - 1);
-  return { foreground: commandName(argv) ?? shellName, running: true, cwd };
+  return { foreground: commandName(argv) ?? shellName, running: true, cwd, foregroundPid: tpgid, argv };
+}
+
+/** 解析 /proc/<pid>/stat 的 starttime（开机后的时钟滴答数，第 22 个字段）。 */
+export function parseStartTicks(stat: string): number | null {
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return null;
+  const ticks = Number(stat.slice(close + 2).split(" ")[19]);
+  return Number.isFinite(ticks) ? ticks : null;
+}
+
+/** 进程启动时刻（epoch 毫秒）；读不到为 null。Linux 的 USER_HZ 固定为 100。 */
+export async function processStartMs(pid: number): Promise<number | null> {
+  const [stat, uptime] = await Promise.all([
+    readFile(`/proc/${pid}/stat`, "utf8").catch(() => null),
+    readFile("/proc/uptime", "utf8").catch(() => null),
+  ]);
+  const ticks = stat === null ? null : parseStartTicks(stat);
+  const up = uptime === null ? NaN : Number(uptime.split(" ")[0]);
+  if (ticks === null || !Number.isFinite(up)) return null;
+  return Date.now() - up * 1000 + (ticks / 100) * 1000;
 }

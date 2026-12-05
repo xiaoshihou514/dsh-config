@@ -40,7 +40,9 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { allPaneIds, ID_PATTERN, normalizeLayout, removePane, type TerminalLayout } from "./terminal/layout.ts";
 import { DEFAULT_MAPPINGS } from "./terminal/keymap.ts";
 import { loadKittyConfigText, parseKittyConfig, type KittyConfig } from "./terminal/kitty-config.ts";
-import { readPaneProcess } from "./terminal/proc.ts";
+import { processStartMs, readPaneProcess, type PaneProcess } from "./terminal/proc.ts";
+import { argvSessionId, discoverSessionId, keptArgs, RESUMABLE_AGENTS, resumeCommand, sessionExists, sessionModel, type AgentSession, type ResumableAgent } from "./terminal/agent-session.ts";
+import { detectAgentModel, KNOWN_AGENTS, MODEL_AWARE_AGENTS } from "./terminal/agent-model.ts";
 import {
   TERMINAL_HEADER,
   TERMINAL_HEADER_VALUE,
@@ -149,6 +151,12 @@ interface PaneRecord {
   lastOutputAt?: number;
   lastInputAt: number;
   title?: string;
+  /** 最近跑的命令行编程代理与认出的模型（回到提示符后保留）。 */
+  agent?: { command: string; model?: string | undefined; effort?: string | undefined };
+  /** 在跑的代理进程：pid、启动时刻、认出的会话 id、上次查 id 的时刻（Codex 查库要节流）。 */
+  agentProc?: { pid: number; startedAt: number | null; id?: string | undefined; checkedAt: number } | undefined;
+  /** 最近一次读 /proc 的结果（定时刷新，状态接口直接用）。 */
+  proc?: { at: number; value: PaneProcess };
   exited: boolean;
   /** 热重载时由新模块替换。 */
   hooks: PaneHooks;
@@ -156,13 +164,15 @@ interface PaneRecord {
 
 interface Registry {
   readonly panes: Map<string, PaneRecord>;
+  /** 插件正在卸载（DSH 退出或热重载）：这时窗格退出不改布局、不清「要接着跑的代理」。 */
+  unloading: boolean;
 }
 
 const REGISTRY_KEY = Symbol.for("dsh-config.terminal.registry.v1");
 
 function registry(): Registry {
   const holder = globalThis as unknown as Record<symbol, Registry | undefined>;
-  holder[REGISTRY_KEY] ??= { panes: new Map() };
+  holder[REGISTRY_KEY] ??= { panes: new Map(), unloading: false };
   return holder[REGISTRY_KEY]!;
 }
 
@@ -174,6 +184,8 @@ interface StoredSession {
   layout?: TerminalLayout;
   /** 窗格最近的当前目录：宿主重启后按它重新拉起 shell。 */
   paneCwd?: Record<string, string>;
+  /** 窗格里在跑的命令行编程代理与它的会话：宿主重启后在新 shell 里接着跑。 */
+  paneAgent?: Record<string, AgentSession>;
 }
 
 interface StoreFile {
@@ -189,6 +201,18 @@ function storePath(): string {
   return join(dshHome(), "dsh-config", "terminal-sessions.json");
 }
 
+function validAgents(raw: Record<string, unknown>): Record<string, AgentSession> {
+  const out: Record<string, AgentSession> = {};
+  for (const [paneId, value] of Object.entries(raw)) {
+    if (value === null || typeof value !== "object") continue;
+    const v = value as { command?: unknown; id?: unknown; args?: unknown };
+    if (typeof v.command !== "string" || !RESUMABLE_AGENTS.has(v.command)) continue;
+    const args = Array.isArray(v.args) ? v.args.filter((a): a is string => typeof a === "string") : [];
+    out[paneId] = { command: v.command as ResumableAgent, ...(typeof v.id === "string" ? { id: v.id } : {}), args };
+  }
+  return out;
+}
+
 async function loadStore(): Promise<StoreFile> {
   try {
     const parsed = JSON.parse(await readFile(storePath(), "utf8")) as Partial<StoreFile>;
@@ -201,6 +225,7 @@ async function loadStore(): Promise<StoreFile> {
         createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
         ...(layout === null ? {} : { layout }),
         ...(raw.paneCwd !== undefined && typeof raw.paneCwd === "object" ? { paneCwd: { ...raw.paneCwd } } : {}),
+        ...(raw.paneAgent !== undefined && typeof raw.paneAgent === "object" ? { paneAgent: validAgents(raw.paneAgent) } : {}),
       };
     }
     return { version: 1, sessions };
@@ -278,6 +303,15 @@ function sameOrigin(request: IncomingMessage): boolean {
   } catch {
     return false;
   }
+}
+
+/** 无界面终端当前屏幕及其上方 60 行的文字（认模型用）。 */
+function screenLines(term: HeadlessTerminal): string[] {
+  const buffer = term.buffer.active;
+  const end = Math.min(buffer.length, buffer.baseY + term.rows);
+  const lines: string[] = [];
+  for (let i = Math.max(0, end - term.rows - 60); i < end; i++) lines.push(buffer.getLine(i)?.translateToString(true) ?? "");
+  return lines;
 }
 
 const clamp = (value: unknown, min: number, max: number, fallback: number): number => {
@@ -387,15 +421,19 @@ export function apply(ctx: Context): void {
       pane.clients.clear();
       panes.delete(pane.id);
       pane.headless.dispose();
+      // DSH 退出时进程会一起结束：布局与要接着跑的代理都留着，下次启动按它们恢复
+      if (registry().unloading) return;
       const stored = store.sessions[pane.sessionId];
       if (stored?.layout !== undefined && allPaneIds(stored.layout).includes(pane.id)) {
         stored.layout = removePane(stored.layout, pane.id);
         if (stored.paneCwd !== undefined) delete stored.paneCwd[pane.id];
+        if (stored.paneAgent !== undefined) delete stored.paneAgent[pane.id];
         scheduleSave();
       }
     },
   });
   // 热重载：已在跑的窗格换成本模块的回调
+  registry().unloading = false;
   for (const pane of panes.values()) pane.hooks = makeHooks(pane);
 
   const spawnPane = async (sessionId: string, paneId: string, cwd: string, cols: number, rows: number): Promise<PaneRecord> => {
@@ -458,6 +496,59 @@ export function apply(ctx: Context): void {
     }
   };
 
+  /** 同一窗格同时只拉起一次（浏览器重连与启动时的恢复可能撞在一起）。 */
+  const spawning = new Map<string, Promise<PaneRecord>>();
+
+  /**
+   * 拉起窗格的 shell（已在跑就直接返回）：目录依次取 from 窗格的当前目录、记下的目录、会话目录、家目录；
+   * 记下的「在跑的代理」在新 shell 里接着跑。
+   */
+  const ensurePane = (sessionId: string, paneId: string, cols: number, rows: number, from?: string): Promise<PaneRecord> => {
+    const running = panes.get(paneId);
+    if (running !== undefined && !running.exited) return Promise.resolve(running);
+    const pending = spawning.get(paneId);
+    if (pending !== undefined) return pending;
+    const task = (async () => {
+      const stored = store.sessions[sessionId];
+      if (stored === undefined) throw new Error("不是终端会话");
+      const candidates = [from === undefined ? null : await paneCwd(from), stored.paneCwd?.[paneId], stored.cwd, homedir()];
+      let cwd = homedir();
+      for (const candidate of candidates) {
+        if (await isDirectory(candidate)) {
+          cwd = candidate!;
+          break;
+        }
+      }
+      const pane = await spawnPane(sessionId, paneId, cwd, cols, rows);
+      (stored.paneCwd ??= {})[paneId] = cwd;
+      scheduleSave();
+      const restore = stored.paneAgent?.[paneId];
+      if (restore !== undefined) {
+        const found = restore.id !== undefined && (await sessionExists(restore.command, restore.id));
+        const line = resumeCommand(restore, found);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (!pane.exited) {
+          logger.info("窗格 %s 恢复代理：%s", paneId, line);
+          pane.pty.write(`${line}\r`);
+        }
+      }
+      return pane;
+    })().finally(() => spawning.delete(paneId));
+    spawning.set(paneId, task);
+    return task;
+  };
+
+  // 启动时：上次退出前在跑代理的窗格立刻拉起并接着跑（不等浏览器打开那个会话）
+  void ready.then(async () => {
+    for (const [sessionId, stored] of Object.entries(store.sessions)) {
+      const live = new Set(stored.layout === undefined ? [] : allPaneIds(stored.layout));
+      for (const paneId of Object.keys(stored.paneAgent ?? {})) {
+        if (!live.has(paneId) || panes.has(paneId)) continue;
+        await ensurePane(sessionId, paneId, 120, 36).catch((error) => logger.warn("恢复窗格 %s 失败：%s", paneId, String(error)));
+      }
+    }
+  });
+
   /* ----- WebSocket ----- */
   const attach = async (ws: WebSocketLike, params: URLSearchParams): Promise<void> => {
     await ready;
@@ -477,29 +568,14 @@ export function apply(ctx: Context): void {
     }
     if (pane === undefined) {
       const from = params.get("from");
-      const candidates = [
-        from !== null && from !== "" ? await paneCwd(from) : null,
-        stored.paneCwd?.[paneId],
-        stored.cwd,
-        homedir(),
-      ];
-      let cwd = homedir();
-      for (const candidate of candidates) {
-        if (await isDirectory(candidate)) {
-          cwd = candidate!;
-          break;
-        }
-      }
       try {
-        pane = await spawnPane(sessionId, paneId, cwd, cols, rows);
+        pane = await ensurePane(sessionId, paneId, cols, rows, from === null || from === "" ? undefined : from);
       } catch (error) {
         logger.warn("启动窗格失败：%s", String(error));
         ws.send(JSON.stringify({ t: "err", message: `启动 shell 失败：${String(error)}` } satisfies ServerMessage));
         ws.close(1011, "spawn failed");
         return;
       }
-      (stored.paneCwd ??= {})[paneId] = cwd;
-      scheduleSave();
     } else if (pane.cols !== cols || pane.rows !== rows) {
       pane.cols = cols;
       pane.rows = rows;
@@ -589,17 +665,70 @@ export function apply(ctx: Context): void {
   });
 
   /* ----- 状态 ----- */
+  /**
+   * 读一个窗格的现状并更新：前台代理与认出的模型、代理会话（重启后接着跑用）、当前目录。
+   * 定时器每 4 秒刷一遍活着的窗格；状态接口用最近一次的结果（太旧才现读）。
+   */
+  const refreshPane = async (pane: PaneRecord): Promise<PaneProcess> => {
+    const proc = await readPaneProcess(pane.pty.pid, pane.shellName);
+    pane.proc = { at: Date.now(), value: proc };
+    const stored = store.sessions[pane.sessionId];
+    const command = proc.running ? proc.foreground : null;
+    // 前台是命令行编程代理：记下它，并从屏幕认模型（认不出时保留之前认出的）
+    if (command !== null && KNOWN_AGENTS.has(command)) {
+      if (pane.agent?.command !== command) pane.agent = { command };
+      const found = MODEL_AWARE_AGENTS.has(command) ? detectAgentModel(command, screenLines(pane.headless)) : null;
+      if (found !== null) pane.agent = { command, model: found.model, effort: found.effort };
+    }
+    // 能接着跑的代理：认会话 id，记进存档；回到提示符（或换成别的程序）就不再接着跑
+    if (stored !== undefined) {
+      if (command !== null && RESUMABLE_AGENTS.has(command) && proc.foregroundPid !== undefined) {
+        const agent = command as ResumableAgent;
+        const pid = proc.foregroundPid;
+        if (pane.agentProc?.pid !== pid) pane.agentProc = { pid, startedAt: await processStartMs(pid), checkedAt: 0 };
+        const tracked = pane.agentProc;
+        // Codex 查日志库，30 秒一次；另两家读小文件，每次都看（会话中途换了也跟得上）
+        if (agent !== "codex" || Date.now() - tracked.checkedAt > 30_000) {
+          tracked.checkedAt = Date.now();
+          tracked.id = (await discoverSessionId(agent, pid, tracked.startedAt)) ?? tracked.id ?? argvSessionId(agent, proc.argv ?? []);
+        }
+        // 屏幕上认不出模型（如 Claude 接着跑时信息框已滚走）：读代理自己的会话记录
+        if (pane.agent?.command === agent && pane.agent.model === undefined && tracked.id !== undefined) {
+          const fromStore = await sessionModel(agent, tracked.id).catch(() => undefined);
+          if (fromStore !== undefined) pane.agent = { command: agent, model: fromStore.model, effort: fromStore.effort };
+        }
+        const next: AgentSession = { command: agent, ...(tracked.id === undefined ? {} : { id: tracked.id }), args: keptArgs(agent, proc.argv ?? []) };
+        if (JSON.stringify(stored.paneAgent?.[pane.id]) !== JSON.stringify(next)) {
+          (stored.paneAgent ??= {})[pane.id] = next;
+          scheduleSave();
+        }
+      } else if (proc.foreground !== null && stored.paneAgent?.[pane.id] !== undefined) {
+        delete stored.paneAgent[pane.id];
+        pane.agentProc = undefined;
+        scheduleSave();
+      }
+      if (proc.cwd !== null && stored.paneCwd?.[pane.id] !== proc.cwd) {
+        (stored.paneCwd ??= {})[pane.id] = proc.cwd;
+        scheduleSave();
+      }
+    }
+    return proc;
+  };
+
+  const refreshTimer = setInterval(() => {
+    for (const pane of panes.values()) {
+      if (!pane.exited) void refreshPane(pane).catch(() => {});
+    }
+  }, 4_000);
+
   const paneInfo = async (sessionId: string, paneId: string): Promise<PaneInfo> => {
     const pane = panes.get(paneId);
     const stored = store.sessions[sessionId];
     if (pane === undefined || pane.exited) {
       return { id: paneId, alive: false, foreground: null, running: false, cwd: stored?.paneCwd?.[paneId] ?? null };
     }
-    const proc = await readPaneProcess(pane.pty.pid, pane.shellName);
-    if (proc.cwd !== null && stored !== undefined && stored.paneCwd?.[paneId] !== proc.cwd) {
-      (stored.paneCwd ??= {})[paneId] = proc.cwd;
-      scheduleSave();
-    }
+    const proc = pane.proc !== undefined && Date.now() - pane.proc.at < 1_500 ? pane.proc.value : await refreshPane(pane);
+    const command = proc.running ? proc.foreground : null;
     return {
       id: paneId,
       alive: true,
@@ -608,6 +737,9 @@ export function apply(ctx: Context): void {
       cwd: proc.cwd,
       ...(pane.lastOutputAt === undefined ? {} : { lastOutputAt: pane.lastOutputAt }),
       ...(pane.title === undefined || pane.title === "" ? {} : { title: pane.title }),
+      ...(pane.agent === undefined
+        ? {}
+        : { agent: { ...pane.agent, running: command !== null && command === pane.agent.command } }),
     };
   };
 
@@ -761,7 +893,9 @@ export function apply(ctx: Context): void {
   ctx.effect(() => host.webServer.registerUpgrade(upgradeRoute), "dsh-config: terminal stream");
   ctx.effect(
     () => () => {
-      // 插件卸载 / 热重载：断开浏览器（会自动重连到新模块），进程保留
+      // 插件卸载 / 热重载：断开浏览器（会自动重连到新模块），进程保留；之后的窗格退出不改存档
+      registry().unloading = true;
+      clearInterval(refreshTimer);
       for (const pane of panes.values()) {
         for (const client of pane.clients) client.ws.close(1012, "reload");
         pane.clients.clear();

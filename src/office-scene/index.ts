@@ -572,8 +572,12 @@ class Agent {
     sub.className = "dso-sub";
     if (m.project !== undefined) {
       // 共享办公室 / 老板办公室：「角色名·项目名」；共享办公室的副标题是会话标题（老板办公室人多名牌常显，不加）
-      // 终端会话：名牌写终端里在跑的程序（提示符时写「终端」）
-      const who = m.terminal === undefined ? VENDOR_LABEL[m.vendor] : m.terminal.running && m.terminal.foreground ? m.terminal.foreground : "终端";
+      // 终端会话：写代理认出的模型（如「Opus 5.5」），其次代理 / 在跑的程序，再次「终端」
+      const t = m.terminal;
+      const who =
+        t === undefined
+          ? VENDOR_LABEL[m.vendor]
+          : (t.agent?.model ?? t.agent?.command ?? (t.running && t.foreground ? t.foreground : "终端"));
       name.textContent = `${who}·${m.project}`;
       const title = m.boss === undefined ? (m.description ?? "") : "";
       sub.textContent = title.length > 16 ? `${title.slice(0, 15)}…` : title;

@@ -49,11 +49,38 @@
 - **归档**：有活着的窗格时，`workspace/session-activity` 报为「后台任务」，归档对话框会列出这些终端；选「停止并归档」时 `workspace/session-stop` 结束它们。
 - **安全**：路由走 DSH 的登录 Cookie；写操作另需 `x-dsh-config: terminal` 请求头；WebSocket 只接受同源 Origin。
 
+## 认模型
+
+宿主每 4 秒看一遍各窗格（不需要开着页面）。前台是 claude / codex / agy 时从屏幕认模型（`terminal/agent-model.ts`）：
+
+| 代理 | 屏幕上认哪里 |
+|---|---|
+| Claude Code | 开头信息框「Opus 5.5 with high effort · Claude Team」，换模型后的「Set model to …」 |
+| Codex | 底部状态行「GPT-6.2-Sol high · ~/目录」 |
+| Antigravity（agy） | 底部状态行「auto · Gemini 4 Neon · high」，开头信息框「Gemini 4 Neon (High)」 |
+
+屏幕上认不出（如 Claude 接着跑时信息框已滚走）时读代理自己的记录：Claude 对话记录里最后一条消息的模型，Codex `state_5.sqlite` 的 `threads.model`。认出的结果按窗格记住，回到提示符后仍保留到跑别的代理为止。
+
+## 重启后接着跑
+
+宿主定时记下每个窗格里在跑的代理、它的会话 id 和要保留的选项（存进 `terminal-sessions.json` 的 `paneAgent`；回到提示符就删掉）。会话 id 的来源（`terminal/agent-session.ts`）：
+
+| 代理 | 会话 id 从哪来 | 接着跑的命令 |
+|---|---|---|
+| Claude Code | `~/.claude/sessions/<pid>.json` 的 `sessionId` | `claude --resume <id>` |
+| Codex | `~/.codex/logs_2.sqlite` 里该进程（`pid:<pid>:`）最近记下的 `thread_id` | `codex resume <id>` |
+| agy | 进程打开着的 `~/.gemini/antigravity-cli/presence/<id>.lock` | `agy --conversation <id>` |
+
+命令行里显式给了 id（`--resume`、`codex resume <id>`、`--conversation`）时也认。选项按白名单保留（权限、沙箱、模型、推理强度、模式等），不保留提示词之类的位置参数，免得重启时又发一遍。
+
+DSH 重新启动后，记着在跑代理的窗格立刻拉起 shell（不等打开页面），等 300ms 后输入接着跑的命令；会话在代理那边已经没有记录（还没发过消息的新会话不落盘）时就重新开一个同样的代理。插件卸载时（DSH 退出或热重载）窗格退出不改布局、不删记录，所以退出时被一起结束的进程下次能恢复；正常 `exit` 或关闭窗格才从布局里摘掉。
+
 ## 办公室
 
-终端会话按单智能体进共享办公室：人设看代表窗格（有程序在跑的优先，其次最近有输出的）的前台命令——claude → Claude、codex → GPT、gemini → Gemini、kimi → Kimi、qwen → 通义，其他程序与提示符时是兜帽旅人；忙闲按终端输出；当前动作写「claude 运行中」；名牌与卡片写程序名，「打开对话」换成「打开终端」（⌨）。没有「一轮结束」，所以不进老板办公室汇报。
+终端会话按单智能体进共享办公室：人设与档位看认出的模型（agy 里选了 Claude 模型就是 Claude），认不出模型时按代理命令（claude → Claude、codex → GPT、agy / gemini → Gemini、kimi → Kimi、qwen → 通义）；正在跑的代理优先，其次最近跑过的；从没跑过代理的终端是兜帽旅人；忙闲按终端输出；当前动作写「claude 运行中」；名牌与卡片写程序名，「打开对话」换成「打开终端」（⌨）。没有「一轮结束」，所以不进老板办公室汇报。
 
 ## 验证
 
-- 单测：`tests/terminal-*.test.ts`、`tests/office-terminal.test.ts`。
+- 单测：`tests/terminal-*.test.ts`、`tests/office-terminal.test.ts`（屏幕样本是 2026-12-05 实拍的 claude 2.1.333、codex 0.174.0、agy 1.5.24 界面）。
+- 重启恢复：在独立的 `DSH_HOME` 里用假宿主加载构建好的 `lib/terminal-host.js`，存档里记三个窗格分别在跑 claude / codex / agy，加载后三个进程都以接着跑的命令启动，模型认得出，id 不丢。
 - 浏览器：真实按键（CDP `Input.dispatchKeyEvent`）验证过 `ctrl+a` 前缀的新标签、上下 / 左右分屏、目录继承、窗格移动、上一个标签、关闭窗格、`ctrl+a ctrl+a` 补发，以及刷新后布局与屏幕恢复；办公室用真实光标点击验证终端成员的人设与忙闲。

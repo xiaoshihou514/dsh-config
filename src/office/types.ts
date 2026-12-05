@@ -129,6 +129,8 @@ export interface OfficeTerminal {
   readonly running: boolean;
   /** 活着的窗格数。 */
   readonly panes: number;
+  /** 决定人设的命令行编程代理（在跑的，或最近跑过的）与认出的模型。 */
+  readonly agent?: { readonly command: string; readonly model?: string | undefined; readonly running: boolean } | undefined;
 }
 
 /** 成员之间（含你本人）的一次交流。`from`/`to` 是成员 id，你本人为 `"user"`。 */

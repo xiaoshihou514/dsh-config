@@ -65,7 +65,7 @@ export function vendorOf(provider: string | undefined, model: string | undefined
 const COMMAND_VENDORS: readonly (readonly [Vendor, RegExp])[] = [
   ["claude", /^claude/],
   ["gpt", /^codex/],
-  ["gemini", /^gemini/],
+  ["gemini", /^(gemini|agy|antigravity)/],
   ["kimi", /^kimi/],
   ["qwen", /^qwen/],
   ["grok", /^grok/],

@@ -271,10 +271,12 @@ function useTeamName(teams: readonly TeamEntry[] | null): (team: TeamEntry) => r
   return (team) => [nameOf(team.cwd), suffixes.get(team.leadId)];
 }
 
-/** 终端会话成员的显示名：在跑的程序，或「终端」；不是终端会话为 undefined。 */
+/** 终端会话成员的显示名：代理与模型（「claude · Opus 5.5」）、在跑的程序，或「终端」；不是终端会话为 undefined。 */
 function terminalLabel(m: OfficeMember): string | undefined {
-  if (m.terminal === undefined) return undefined;
-  return m.terminal.running && m.terminal.foreground !== undefined ? m.terminal.foreground : "终端";
+  const t = m.terminal;
+  if (t === undefined) return undefined;
+  if (t.agent !== undefined) return t.agent.model === undefined ? t.agent.command : `${t.agent.command} · ${t.agent.model}`;
+  return t.running && t.foreground !== undefined ? t.foreground : "终端";
 }
 
 const joinTeamName = ([name, suffix]: readonly [string, string | undefined]) => (suffix === undefined ? name : `${name} · ${suffix}`);
