@@ -23,6 +23,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
 import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
 import { copilotAuthFile } from "./copilot-auth.ts";
+import { fetchAgyQuota, fetchClaudeCodeQuota } from "./usage-cli-quota.ts";
 import { cliProject, emptyImportState, normalizeImportState, scanAgy, scanClaudeCode, type CliUsage, type ImportState } from "./usage-cli.ts";
 
 export const name = "dsh-config-usage-api";
@@ -1285,11 +1286,20 @@ export function apply(ctx: Context): void {
 
   ctx.on("session/event", account);
 
-  // 命令行代理（Claude Code、agy）自己的用量：启动 5 秒后读一次（首次会读完全部历史），之后每分钟增量读。
-  let importing = false;
-  const importCli = async (): Promise<void> => {
-    if (importing) return;
-    importing = true;
+  // 命令行代理（Claude Code、agy）自己的用量：打开用量面板时才读（面板开着时随它的轮询增量读，
+  // 首次会读完全部历史）。同一时间只跑一轮，10 秒内不重复读。
+  let importing: Promise<void> | undefined;
+  let importedAt = 0;
+  const importCli = (): Promise<void> => {
+    if (importing !== undefined) return importing;
+    if (Date.now() - importedAt < 10_000) return Promise.resolve();
+    importing = runImport().finally(() => {
+      importedAt = Date.now();
+      importing = undefined;
+    });
+    return importing;
+  };
+  const runImport = async (): Promise<void> => {
     try {
       await loaded;
       const state = (file.imports ??= emptyImportState());
@@ -1318,16 +1328,8 @@ export function apply(ctx: Context): void {
       if (added > 0) ctx.logger("dsh-config").info("导入命令行代理用量 %d 条", added);
     } catch (error) {
       ctx.logger("dsh-config").warn("导入命令行代理用量失败：%s", error instanceof Error ? error.message : String(error));
-    } finally {
-      importing = false;
     }
   };
-  const firstImport = setTimeout(() => void importCli(), 5_000);
-  const importTimer = setInterval(() => void importCli(), 60_000);
-  ctx.effect(() => () => {
-    clearTimeout(firstImport);
-    clearInterval(importTimer);
-  }, "dsh-config: cli usage import");
 
   // 供应商状态代理：DeepSeek 余额 + 智谱套餐配额 + Copilot 配额（宿主持
   // 凭据代取，60 秒缓存）。
@@ -1336,6 +1338,9 @@ export function apply(ctx: Context): void {
   const copilotUsage = cached(() => fetchCopilotUsage());
   const opencodexLastGood: { value: OpencodexQuota | null } = { value: null };
   const opencodexQuota = cached(() => fetchOpencodexQuota(opencodexLastGood));
+  // 命令行代理的订阅限额（Claude Code、agy）
+  const claudeCodeQuota = cached(() => fetchClaudeCodeQuota());
+  const agyQuota = cached(() => fetchAgyQuota());
   const providerRoute: WebRoute = {
     kind: "exact",
     path: PROVIDER_ROUTE,
@@ -1358,7 +1363,11 @@ export function apply(ctx: Context): void {
             ? await copilotUsage()
             : kind === "opencodex"
               ? await opencodexQuota()
-              : await deepseekBalance();
+              : kind === "claude-code"
+                ? await claudeCodeQuota()
+                : kind === "agy"
+                  ? await agyQuota()
+                  : await deepseekBalance();
       respondJson(response, payload);
     },
   };
@@ -1379,6 +1388,9 @@ export function apply(ctx: Context): void {
         response.writeHead(405).end();
         return;
       }
+      // 面板来取数据时顺带读命令行代理的新用量：最多等 3 秒（增量通常很快），
+      // 没读完就先回现有数据，读完的部分下一次轮询（15 秒）就能拿到。
+      await Promise.race([importCli(), new Promise((resolve) => setTimeout(resolve, 3_000))]);
       if (etag !== "" && request.headers["if-none-match"] === etag) {
         response.writeHead(304).end();
         return;

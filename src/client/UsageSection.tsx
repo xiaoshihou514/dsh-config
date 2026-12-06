@@ -16,7 +16,7 @@ import {
   IconRightUpOutline16,
   IconSparkle16,
 } from "./icons.tsx";
-import { filterDaysBySource, modelGroupKey, SOURCE_ALL, usageSource } from "../usage-models.ts";
+import { modelGroupKey } from "../usage-models.ts";
 
 type View = "day" | "week" | "month" | "model" | "project";
 
@@ -545,24 +545,11 @@ function FilterSelect({
 }
 
 export function UsageSection() {
-  const [allDays, setDays] = useState<Record<string, DaySummary>>({});
-  const [allToday, setToday] = useState<RecordItem[]>([]);
+  const [days, setDays] = useState<Record<string, DaySummary>>({});
+  const [today, setToday] = useState<RecordItem[]>([]);
   const [view, setView] = useState<View>("day");
   const [project, setProject] = useState("全部项目");
   const [model, setModel] = useState("全部模型");
-  // 来源：DSH 自己的会话，或导入的命令行代理（Claude Code、Antigravity）
-  const [source, setSource] = useState(SOURCE_ALL);
-  const sources = useMemo(() => {
-    const set = new Set<string>();
-    for (const day of Object.values(allDays)) for (const name of Object.keys(day.byModel)) set.add(usageSource(name));
-    for (const record of allToday) set.add(usageSource(record.model));
-    return [SOURCE_ALL, ...["DSH", "Claude Code", "Antigravity"].filter((name) => set.has(name))];
-  }, [allDays, allToday]);
-  const days = useMemo(() => filterDaysBySource(allDays, source), [allDays, source]);
-  const today = useMemo(
-    () => (source === SOURCE_ALL ? allToday : allToday.filter((record) => usageSource(record.model) === source)),
-    [allToday, source],
-  );
   const [selected, setSelected] = useState<{
     start: number;
     summary: CellSummary;
@@ -977,17 +964,6 @@ export function UsageSection() {
             flexWrap: "wrap",
           }}
         >
-          {sources.length > 2 && (
-            <FilterSelect
-              label="来源"
-              value={source}
-              options={sources}
-              onChange={(next) => {
-                setSource(next);
-                setSelected(null);
-              }}
-            />
-          )}
           <FilterSelect
             label="项目"
             value={project}
@@ -1552,6 +1528,16 @@ interface OpencodexQuota {
   providers: OpencodexProviderQuota[];
 }
 
+/** 命令行代理的订阅限额（与宿主侧 usage-cli-quota.ts 的 CliQuota 对应）。 */
+interface CliQuota {
+  ok: boolean;
+  reason?: string;
+  windows: OpencodexWindow[];
+  extras: string[];
+  /** 用的是缓存时的数据时间。 */
+  fetchedAt?: number;
+}
+
 /** 峰谷时段（北京时间 UTC+8：9:00-12:00、14:00-18:00 高峰）与下一边界倒计时。 */
 function peakPhase(now = Date.now()): { peak: boolean; nextInMs: number } {
   const beijing = new Date(now + 8 * 3_600_000);
@@ -1580,6 +1566,8 @@ function ProviderCards() {
   const [deepseek, setDeepseek] = useState<DeepseekBalance | null>(null);
   const [copilot, setCopilot] = useState<CopilotUsage | null>(null);
   const [opencodex, setOpencodex] = useState<OpencodexQuota | null>(null);
+  const [claudeCode, setClaudeCode] = useState<CliQuota | null>(null);
+  const [agy, setAgy] = useState<CliQuota | null>(null);
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -1595,15 +1583,19 @@ function ProviderCards() {
           return { ok: false, reason: "network" };
         }
       };
-      const [d, c, o] = await Promise.all([
+      const [d, c, o, cc, ag] = await Promise.all([
         json("/dsh-config/provider-status?kind=deepseek"),
         json("/dsh-config/provider-status?kind=copilot"),
         json("/dsh-config/provider-status?kind=opencodex"),
+        json("/dsh-config/provider-status?kind=claude-code"),
+        json("/dsh-config/provider-status?kind=agy"),
       ]);
       if (stale) return;
       setDeepseek(d as DeepseekBalance | null);
       setCopilot(c as CopilotUsage | null);
       setOpencodex(o as OpencodexQuota | null);
+      setClaudeCode(cc as CliQuota | null);
+      setAgy(ag as CliQuota | null);
     };
     void pull();
     const pullTimer = setInterval(() => void pull(), 60_000);
@@ -1629,7 +1621,11 @@ function ProviderCards() {
     >
       <DeepseekBalanceCard data={deepseek} />
       <OpencodexQuotaCard data={opencodex} />
-      <CopilotUsageCard data={copilot} />
+      <RingRow>
+        <CopilotUsageCard data={copilot} />
+        <CliQuotaRing data={claudeCode} note="Claude Code" unconfigured="没有登录 Claude Code" />
+        <CliQuotaRing data={agy} note="Antigravity" unconfigured="没有安装 agy" />
+      </RingRow>
     </div>
   );
 }
@@ -2226,6 +2222,40 @@ function OpencodexQuotaCard({ data }: { data: OpencodexQuota | null }) {
         );
       })}
     </RingRow>
+  );
+}
+
+/** 命令行代理（Claude Code、Antigravity）的限额圆环：双环（上 5 小时、下本周），附加说明进悬停提示。 */
+function CliQuotaRing({ data, note, unconfigured }: { data: CliQuota | null; note: string; unconfigured: string }) {
+  if (data === null) return <QuotaRing windows={[]} note={note} placeholder={LOADING_RING} />;
+  // 旧版宿主没有这个 kind，会落 DeepSeek 余额结构
+  if ((data as { balances?: unknown }).balances !== undefined)
+    return <QuotaRing windows={[]} note={note} placeholder={{ center: "—", tip: "宿主需重启加载新版后显示" }} />;
+  if (!data.ok)
+    return (
+      <QuotaRing
+        windows={[]}
+        note={note}
+        placeholder={
+          data.reason === "unconfigured"
+            ? { center: "未配置", tip: unconfigured }
+            : data.reason === "expired"
+              ? { center: "不可用", tip: "Claude Code 登录已过期，打开一次 Claude Code 后再看" }
+              : failedRing(data.reason, unconfigured)
+        }
+      />
+    );
+  // 缓存数据（Claude Code 令牌过期时）超过 10 分钟：在说明里写数据时间
+  const staleNote =
+    data.fetchedAt !== undefined && Date.now() - data.fetchedAt > 10 * 60_000
+      ? `数据来自 ${resetClock(data.fetchedAt)}（Claude Code 上次查询的缓存；打开一次 Claude Code 后刷新）`
+      : "";
+  const extraNote = [...data.extras, staleNote].filter((line) => line !== "").join("\n");
+  return (
+    <QuotaRing
+      note={note}
+      windows={data.windows.map((w) => ({ ...w, label: `${w.label}限额`, ...(extraNote === "" ? {} : { extraNote }) }))}
+    />
   );
 }
 

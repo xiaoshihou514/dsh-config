@@ -14,7 +14,6 @@ import {
   type CliUsage,
 } from "../src/usage-cli.ts";
 import { pricing } from "../src/usage-api.ts";
-import { filterDaysBySource, usageSource } from "../src/usage-models.ts";
 
 /** 2026-11-25 实际记录里的一行（内容块已删）。 */
 const claudeLine = (over: { id?: string; requestId?: string; model?: string; output?: number; timestamp?: string } = {}) =>
@@ -229,29 +228,5 @@ describe("导入进度与计价", () => {
   it("agy 用的模型按牌价算（Gemini 4 Neon 3 / 15）", () => {
     const cost = pricing.costOf("agy", "agy/gemini-4-neon", Date.UTC(2026, 11, 3), { inputTokens: 100_000, outputTokens: 100_000, cacheReadTokens: 0 }).cost;
     expect(cost).toBeCloseTo((0.3 + 1.5) * 7.2, 10);
-  });
-});
-
-describe("按来源筛选", () => {
-  const cell = (calls: number, cost: number) => ({ calls, input: 0, output: calls, cacheRead: 0, cacheWrite: 0, cost, peakCost: 0, offCost: 0 });
-  it("来源由模型键前缀决定；筛选后按「项目 × 模型」桶重建当天总计", () => {
-    expect(usageSource("claude-code/claude-opus-5-5")).toBe("Claude Code");
-    expect(usageSource("agy/gemini-4-neon")).toBe("Antigravity");
-    expect(usageSource("opencodex/anthropic/claude-opus-5-5")).toBe("DSH");
-    const days = {
-      "2026-12-05": {
-        total: cell(6, 6),
-        byProject: { a: cell(6, 6) },
-        byModel: { "claude-code/claude-opus-5-5": cell(2, 2), "opencodex/gpt-6.2-sol": cell(4, 4) },
-        cells: { "a\u0000claude-code/claude-opus-5-5": cell(2, 2), "a\u0000opencodex/gpt-6.2-sol": cell(4, 4) },
-      },
-      "2026-12-04": { total: cell(1, 1), byProject: { b: cell(1, 1) }, byModel: { "opencodex/gpt-6.2-sol": cell(1, 1) }, cells: { "b\u0000opencodex/gpt-6.2-sol": cell(1, 1) } },
-    };
-    const cc = filterDaysBySource(days, "Claude Code");
-    expect(Object.keys(cc)).toEqual(["2026-12-05"]);
-    expect(cc["2026-12-05"]!.total.calls).toBe(2);
-    expect(Object.keys(cc["2026-12-05"]!.byModel)).toEqual(["claude-code/claude-opus-5-5"]);
-    expect(filterDaysBySource(days, "DSH")["2026-12-05"]!.byProject["a"]!.cost).toBe(4);
-    expect(filterDaysBySource(days, "全部来源")).toBe(days);
   });
 });

@@ -31,7 +31,7 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 
 ## 命令行代理的用量（Claude Code、Antigravity）
 
-`src/usage-cli.ts` 从两家命令行代理自己的记录里读用量，宿主启动 5 秒后读一次（第一次读完全部历史），之后每分钟增量读：
+`src/usage-cli.ts` 从两家命令行代理自己的记录里读用量。**打开用量面板时才读**：面板请求 `/dsh-config/usage` 时顺带增量读一轮（最多等 3 秒，没读完先回现有数据，下一次 15 秒轮询拿到），面板开着期间随轮询继续读，10 秒内不重复读；面板没打开时不读。第一次会读完全部历史：
 
 | 来源 | 记录在哪 | 怎么读 | 面板里的模型键 |
 |---|---|---|---|
@@ -42,7 +42,10 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 - **跨文件重复**：一轮里读到的 id 全局去重；全部历史读过一遍之后，新出现的文件里早于其创建时间的消息（分叉、续写复制来的历史）跳过。首次导入时同一轮内也有 9 条跨文件重复被先前版本记了两次（约 ¥6），已知、未回滚。
 - **费用**：两家都按 API 牌价估算（同上文美元档）；Claude Code 默认用 1 小时档缓存，这部分按输入价 2 倍计。
 - **项目**：工作目录最后一段，与 DSH 会话同名的项目会合在一起。
-- **来源筛选**：面板多了「来源」下拉（全部来源 / DSH / Claude Code / Antigravity），按模型键前缀区分（`usage-models.ts` 的 `usageSource`、`filterDaysBySource` 从「项目 × 模型」桶重建当天聚合）。
+- 不单设来源筛选：命令行用量与 DSH 用量混在一起统计，按模型（`claude-code/…`、`agy/…`）或项目筛选即可区分。
+- **限额圆环**（`src/usage-cli-quota.ts`，面板下方 Copilot 之后，`/dsh-config/provider-status?kind=claude-code|agy`，60 秒缓存）：
+  - Claude Code：用它自己的登录令牌（`~/.claude/.credentials.json`）只读查 `api.anthropic.com/api/oauth/usage`，双环为 5 小时 / 本周，Opus、Sonnet 等按模型的周限额进悬停说明。令牌过期时**不替它刷新**（刷新会轮换令牌，可能把正在运行的 Claude Code 登出），改用 `~/.claude.json` 里 Claude Code 上次查到的缓存（`cachedUsageUtilization`），说明里写数据时间；缓存里已过重置时刻的窗口按 0 画。
+  - Antigravity：执行 `agy usage --json`，额度分 Gemini 组与 Claude 与 GPT 组，各有本周 / 5 小时；圆环画 Gemini 组，另一组写进说明，停用的窗口（如周额度用完后 5 小时额度停用）不画。
 
 ## DeepSeek 峰谷计费
 
