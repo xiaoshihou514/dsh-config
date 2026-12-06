@@ -2,7 +2,7 @@
 
 个人dsh配置
 
-- 词元用量统计
+- 词元用量统计（含 Claude Code、Antigravity 命令行用量）
 - DeepSeek、智谱额度显示
 - opencode 免费模型接入
 - 提示词备忘录

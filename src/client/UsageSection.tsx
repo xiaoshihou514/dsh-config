@@ -16,7 +16,7 @@ import {
   IconRightUpOutline16,
   IconSparkle16,
 } from "./icons.tsx";
-import { modelGroupKey } from "../usage-models.ts";
+import { filterDaysBySource, modelGroupKey, SOURCE_ALL, usageSource } from "../usage-models.ts";
 
 type View = "day" | "week" | "month" | "model" | "project";
 
@@ -545,11 +545,24 @@ function FilterSelect({
 }
 
 export function UsageSection() {
-  const [days, setDays] = useState<Record<string, DaySummary>>({});
-  const [today, setToday] = useState<RecordItem[]>([]);
+  const [allDays, setDays] = useState<Record<string, DaySummary>>({});
+  const [allToday, setToday] = useState<RecordItem[]>([]);
   const [view, setView] = useState<View>("day");
   const [project, setProject] = useState("全部项目");
   const [model, setModel] = useState("全部模型");
+  // 来源：DSH 自己的会话，或导入的命令行代理（Claude Code、Antigravity）
+  const [source, setSource] = useState(SOURCE_ALL);
+  const sources = useMemo(() => {
+    const set = new Set<string>();
+    for (const day of Object.values(allDays)) for (const name of Object.keys(day.byModel)) set.add(usageSource(name));
+    for (const record of allToday) set.add(usageSource(record.model));
+    return [SOURCE_ALL, ...["DSH", "Claude Code", "Antigravity"].filter((name) => set.has(name))];
+  }, [allDays, allToday]);
+  const days = useMemo(() => filterDaysBySource(allDays, source), [allDays, source]);
+  const today = useMemo(
+    () => (source === SOURCE_ALL ? allToday : allToday.filter((record) => usageSource(record.model) === source)),
+    [allToday, source],
+  );
   const [selected, setSelected] = useState<{
     start: number;
     summary: CellSummary;
@@ -953,7 +966,7 @@ export function UsageSection() {
               fontSize: 12,
             }}
           >
-            各模型供应商 · 历史按天聚合缓存 · 自动保存
+            各模型供应商 · 含 Claude Code、Antigravity 命令行用量 · 历史按天聚合缓存 · 自动保存
           </p>
         </div>
         <div
@@ -964,6 +977,17 @@ export function UsageSection() {
             flexWrap: "wrap",
           }}
         >
+          {sources.length > 2 && (
+            <FilterSelect
+              label="来源"
+              value={source}
+              options={sources}
+              onChange={(next) => {
+                setSource(next);
+                setSelected(null);
+              }}
+            />
+          )}
           <FilterSelect
             label="项目"
             value={project}

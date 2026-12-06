@@ -29,6 +29,21 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 - 记录以 `sessionId:turn:step` 去重；0.2.0 起 usage 直接挂在 `assistant/message` 事件数据上，逐条各记一条。
 - 前端每 15 秒轮询 `/dsh-config/usage` 刷新（该接口要求 `x-dsh-config: usage-calendar` 请求头）。
 
+## 命令行代理的用量（Claude Code、Antigravity）
+
+`src/usage-cli.ts` 从两家命令行代理自己的记录里读用量，宿主启动 5 秒后读一次（第一次读完全部历史），之后每分钟增量读：
+
+| 来源 | 记录在哪 | 怎么读 | 面板里的模型键 |
+|---|---|---|---|
+| Claude Code | `~/.claude/projects/**/*.jsonl`（含子代理 `subagents/`） | `type: assistant` 行的 `message.usage`；同一条消息按内容块拆成多行，按 `requestId + message.id` 去重；缓存写分 5 分钟 / 1 小时两档 | `claude-code/<模型>` |
+| Antigravity（agy） | `~/.gemini/antigravity-cli/conversations/<会话>.db` | `steps` 表 `step_type = 15` 的 protobuf 元数据：时间 7.1、用量 9（2 未缓存输入 / 5 缓存读 / 3 输出）、生成序号 20.3；模型取 `gen_metadata` 字段 1.19，工作目录取 `trajectory_metadata_blob` 字段 1.1 | `agy/<模型>`（去掉 `-tiered-xhigh`、`-high`、`-a` 这类后缀） |
+
+- **进度**存在 `usage.json` 的 `imports` 里（Claude 按文件记已读字节数与最后一条消息 id，agy 按会话记已读的最大步号与修改时间），与用量一起原子落盘；读接口不返回它。
+- **跨文件重复**：一轮里读到的 id 全局去重；全部历史读过一遍之后，新出现的文件里早于其创建时间的消息（分叉、续写复制来的历史）跳过。首次导入时同一轮内也有 9 条跨文件重复被先前版本记了两次（约 ¥6），已知、未回滚。
+- **费用**：两家都按 API 牌价估算（同上文美元档）；Claude Code 默认用 1 小时档缓存，这部分按输入价 2 倍计。
+- **项目**：工作目录最后一段，与 DSH 会话同名的项目会合在一起。
+- **来源筛选**：面板多了「来源」下拉（全部来源 / DSH / Claude Code / Antigravity），按模型键前缀区分（`usage-models.ts` 的 `usageSource`、`filterDaysBySource` 从「项目 × 模型」桶重建当天聚合）。
+
 ## DeepSeek 峰谷计费
 
 DeepSeek 官方 2026-08-17 起改用峰谷计价，闲时价格为高峰的一半（元 / 百万 tokens）。北京时间 2026-09-10 12:00 起 V4.1 Flash 上线（`deepseek-flash`，旧名 `deepseek-v4-flash` 路由到它）并降价，高峰也改为只算**工作日**（周一至周五 9:00-12:00、14:00-18:00；周末与法定节假日全天闲时——这里不认节假日，节假日按工作日计）：

@@ -23,6 +23,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
 import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
 import { copilotAuthFile } from "./copilot-auth.ts";
+import { cliProject, emptyImportState, normalizeImportState, scanAgy, scanClaudeCode, type CliUsage, type ImportState } from "./usage-cli.ts";
 
 export const name = "dsh-config-usage-api";
 export const inject = ["sessions", "webServer"];
@@ -59,6 +60,9 @@ const USD_PRICED_PROVIDERS = new Set([
   "opencodex",
   "openai-codex",
   "github-copilot",
+  // 命令行代理自己的用量（usage-cli.ts 从各自的记录里读）：同样按 API 牌价估算
+  "claude-code",
+  "agy",
 ]);
 
 /** 美元兑人民币固定折算汇率（估算口径，不随行市浮动）。 */
@@ -242,6 +246,8 @@ function costOf(
     outputTokens: number;
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
+    /** 缓存写里 1 小时档的部分（Anthropic 按输入价 2 倍；Claude Code 默认用这一档）。 */
+    cacheWrite1hTokens?: number;
   },
 ): { cost: number; peakCost: number; offCost: number } {
   if (SUBSCRIPTION_PROVIDERS.has(provider))
@@ -256,10 +262,13 @@ function costOf(
     // 长上下文：这次请求的提示（输入 + 缓存读 + 缓存写）超过阈值时整次按长上下文价
     const prompt = record.inputTokens + cacheRead + cacheWrite;
     const price: UsdRate = found.long !== undefined && prompt > found.long.above ? found.long : found;
+    // 1 小时档缓存写：按输入价 2 倍，替换掉按 5 分钟档算的那部分
+    const write1h = Math.min(cacheWrite, record.cacheWrite1hTokens ?? 0);
     const cost =
       ((record.inputTokens + cacheWrite) * price.input +
         cacheRead * price.cacheRead +
         cacheWrite * (price.cacheWrite - price.input) +
+        write1h * (2 * price.input - price.cacheWrite) +
         record.outputTokens * price.output) /
       1_000_000 *
       USD_CNY;
@@ -353,6 +362,8 @@ interface UsageFile {
   days: Record<string, DaySummary>;
   /** 仅当前自然日的逐条明细；跨天后折叠进 days。 */
   today: UsageRecord[];
+  /** 命令行代理用量的导入进度（与用量一起落盘，见 usage-cli.ts）；读接口不返回。 */
+  imports?: ImportState;
 }
 
 function emptyCell(): CellSummary {
@@ -632,6 +643,7 @@ async function load(path: string): Promise<UsageFile> {
         today: Array.isArray(candidate.today)
           ? candidate.today.filter(isRecord)
           : [],
+        imports: normalizeImportState(candidate.imports),
       };
       repriceUnpriced(file, dayKeyOf(Date.now()));
       return file;
@@ -1145,9 +1157,12 @@ export function apply(ctx: Context): void {
   let serialized: string | null = null;
   let etag = "";
 
+  // 修订号：导入的历史用量只改已有日子的聚合，天数和今日条数都不变，etag 要靠它变
+  let revision = 0;
   const refreshCache = (next: UsageFile): void => {
     const last = next.today[next.today.length - 1];
-    etag = `${Object.keys(next.days).length}:${next.today.length}:${last?.id ?? ""}`;
+    revision++;
+    etag = `${revision}:${Object.keys(next.days).length}:${next.today.length}:${last?.id ?? ""}`;
     serialized = null;
   };
 
@@ -1199,11 +1214,28 @@ export function apply(ctx: Context): void {
       cacheWriteTokens: usage.cacheWriteTokens ?? 0,
       ...costs,
     };
+    addRecord(record);
+  };
+
+  /**
+   * 记一条用量：当天的进逐条明细（同 id 覆盖），更早的日子只进聚合（导入的历史记录）。
+   */
+  const addRecord = (record: UsageRecord): void => {
+    const id = record.id;
+    const key = dayKeyOf(record.at);
     // 跨天检测：today 明细只保留当前自然日。
-    const key = dayKeyOf(event.time);
+    const nowKey = dayKeyOf(Date.now());
+    if (nowKey !== todayKey) {
+      todayKey = nowKey;
+      file.today = file.today.filter((entry) => dayKeyOf(entry.at) === nowKey);
+    }
     if (key !== todayKey) {
-      todayKey = key;
-      file.today = [];
+      foldRecord(file, record, todayKey);
+      void loaded.then(() => {
+        refreshCache(file);
+        scheduleSave();
+      });
+      return;
     }
     // 幂等：同 turn/step 重复事件（如重放）只折叠一次。
     const existing = file.today.findIndex((entry) => entry.id === id);
@@ -1252,6 +1284,50 @@ export function apply(ctx: Context): void {
   };
 
   ctx.on("session/event", account);
+
+  // 命令行代理（Claude Code、agy）自己的用量：启动 5 秒后读一次（首次会读完全部历史），之后每分钟增量读。
+  let importing = false;
+  const importCli = async (): Promise<void> => {
+    if (importing) return;
+    importing = true;
+    try {
+      await loaded;
+      const state = (file.imports ??= emptyImportState());
+      const before = JSON.stringify(state);
+      let added = 0;
+      const onUsage = (usage: CliUsage): void => {
+        const provider = usage.model.slice(0, usage.model.indexOf("/"));
+        addRecord({
+          id: usage.id,
+          at: usage.at,
+          project: cliProject(usage.cwd),
+          model: usage.model,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+          ...costOf(provider, usage.model, usage.at, usage),
+        });
+        added++;
+      };
+      await scanClaudeCode(state, onUsage);
+      await scanAgy(state, onUsage);
+      // 进度变了也要落盘（即使这轮没有新用量，文件被改写时进度会前移）；什么都没变就不动缓存
+      if (added > 0) refreshCache(file);
+      if (added > 0 || JSON.stringify(state) !== before) scheduleSave();
+      if (added > 0) ctx.logger("dsh-config").info("导入命令行代理用量 %d 条", added);
+    } catch (error) {
+      ctx.logger("dsh-config").warn("导入命令行代理用量失败：%s", error instanceof Error ? error.message : String(error));
+    } finally {
+      importing = false;
+    }
+  };
+  const firstImport = setTimeout(() => void importCli(), 5_000);
+  const importTimer = setInterval(() => void importCli(), 60_000);
+  ctx.effect(() => () => {
+    clearTimeout(firstImport);
+    clearInterval(importTimer);
+  }, "dsh-config: cli usage import");
 
   // 供应商状态代理：DeepSeek 余额 + 智谱套餐配额 + Copilot 配额（宿主持
   // 凭据代取，60 秒缓存）。
@@ -1309,7 +1385,8 @@ export function apply(ctx: Context): void {
       }
       await loaded;
       if (serialized === null) {
-        serialized = JSON.stringify({ ok: true, ...file });
+        const { imports: _imports, ...visible } = file;
+        serialized = JSON.stringify({ ok: true, ...visible });
       }
       response.writeHead(200, {
         "cache-control": "no-store",
