@@ -85,7 +85,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
-import { apply, CONTINUE_TEXT } from "../src/auto-continue.ts";
+import { CONTINUE_TEXT, startAutoContinue } from "../src/auto-continue.ts";
 
 describe("宿主：到点继续、作废、重启后恢复", () => {
   let home = "";
@@ -108,14 +108,13 @@ describe("宿主：到点继续、作废、重启后恢复", () => {
     const sent: unknown[] = [];
     const agent = { status: "idle" as "idle" | "running", session: {}, followup: (m: unknown) => sent.push(m) };
     const disposers: (() => void)[] = [];
-    apply({
+    startAutoContinue({
       logger: () => ({ info: () => undefined, warn: () => undefined }),
       on: (_: string, fn: typeof onEvent) => (onEvent = fn),
       effect: (fn: () => unknown) => {
         const d = fn();
         if (typeof d === "function") disposers.push(d as () => void);
       },
-      webServer: { register: () => () => undefined },
       agents: { get: () => agent },
       sessions: { flush: async () => true },
       sessionController: { resolveAgent: async () => ({ agent }) },

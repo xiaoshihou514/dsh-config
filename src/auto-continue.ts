@@ -11,23 +11,23 @@
  * - 到点时会话正在跑，也不打扰，直接作废。
  * - 普通的瞬时限流（没有重置时刻、或几分钟内就恢复）交给 DSH 自己的重试，不管。
  *
- * 路由（读要求登录 Cookie；写另需 `x-dsh-config: auto-continue`）：
- * - `GET  /dsh-config/auto-continue`：全部等待中的会话；
- * - `POST /dsh-config/auto-continue/cancel`、`/now`：`{ sessionId }`，取消 / 立即继续。
+ * 浏览器经 Remote 服务 `dshAutoContinue` 订阅等待中的会话（watch 流）、取消（cancel）、立即继续（continueNow）。
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import type {} from "@deepseek-ai/dsh-host-webserver";
+import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { ownerOnly } from "./remote/owner.ts";
+import { Changes } from "./remote/changes.ts";
+import { NS } from "./remote/contribution.ts";
 import z from "@deepseek-ai/schemastery";
 import { fetchOpencodexReport, normalizeOpencodexQuota } from "./usage-api.ts";
 
 export const name = "dsh-config-auto-continue";
-export const inject = ["sessions", "agents", "sessionController", "webServer"];
+export const inject = ["sessions", "agents", "sessionController", "typert"];
 
 export const ROUTE = "/dsh-config/auto-continue";
 
@@ -178,23 +178,65 @@ interface AgentLike {
   followup(message: unknown): void;
 }
 
-function respondJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  response.end(JSON.stringify(body));
+interface AutoContinueImpl {
+  list(): Record<string, PendingContinue>;
+  cancel(sessionId: string): void;
+  continueNow(sessionId: string): Promise<void>;
+  has(sessionId: string): boolean;
 }
 
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
-  try {
-    const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as unknown;
-    return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    [NS.autoContinue]: AutoContinueRemote;
+  }
+}
+
+/** 浏览器调用的 Remote 服务：订阅等待中的会话、取消、立即继续。 */
+export class AutoContinueRemote extends TypertRemoteService {
+  constructor(
+    ctx: Context,
+    private readonly impl: AutoContinueImpl,
+    private readonly changes: Changes<Record<string, PendingContinue>>,
+  ) {
+    super(ctx, NS.autoContinue);
+  }
+
+  /** 等待中的会话：先推一份，之后每次变化推一份。 */
+  @Remote({ mode: "stream" })
+  watch(signal: AbortSignal): AsyncIterable<Record<string, PendingContinue>> {
+    ownerOnly(this.ctx);
+    return this.changes.watch(signal);
+  }
+
+  @Remote
+  cancel(sessionId: string, signal: AbortSignal): boolean {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    if (!this.impl.has(sessionId)) return false;
+    this.impl.cancel(sessionId);
+    return true;
+  }
+
+  @Remote
+  async continueNow(sessionId: string, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    if (!this.impl.has(sessionId)) return false;
+    await this.impl.continueNow(sessionId);
+    return true;
   }
 }
 
 export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
+  const { impl, changes } = startAutoContinue(ctx, config);
+  new AutoContinueRemote(ctx, impl, changes);
+}
+
+/** 监听、计时、存档（不含 Remote 服务，测试直接调它）。 */
+export function startAutoContinue(
+  ctx: Context,
+  config: AutoContinueConfig = {},
+): { impl: AutoContinueImpl; changes: Changes<Record<string, PendingContinue>> } {
   const logger = ctx.logger("dsh-config-auto-continue");
   const graceMs = (config.graceSeconds ?? GRACE_MS / 1000) * 1000;
   const minWaitMs = (config.minWaitMinutes ?? MIN_WAIT_MS / 60_000) * 60_000;
@@ -207,7 +249,9 @@ export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
   const pending = new Map<string, PendingContinue>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let saving: Promise<void> = Promise.resolve();
+  const changes = new Changes(() => Object.fromEntries(pending));
   const save = (): void => {
+    changes.bump();
     saving = saving
       .then(async () => {
         const path = storePath();
@@ -280,6 +324,7 @@ export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
       arm(id, plan);
       restored++;
     }
+    if (restored > 0) changes.bump();
     if (restored > 0) logger.info("恢复 %d 个等待额度重置的会话", restored);
   });
 
@@ -319,38 +364,12 @@ export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
     })();
   });
 
-  const writeAllowed = (request: IncomingMessage) => request.headers[HEADER] === HEADER_VALUE;
-  ctx.effect(
-    () =>
-      (ctx as unknown as { webServer: { register(route: unknown): () => void } }).webServer.register({
-        kind: "prefix",
-        path: ROUTE,
-        handler: async (request: IncomingMessage, response: ServerResponse) => {
-          const sub = new URL(request.url ?? "/", "http://x").pathname.slice(ROUTE.length);
-          if (sub === "" && request.method === "GET") {
-            respondJson(response, 200, { ok: true, sessions: Object.fromEntries(pending) });
-            return;
-          }
-          if ((sub === "/cancel" || sub === "/now") && request.method === "POST") {
-            if (!writeAllowed(request)) {
-              respondJson(response, 403, { ok: false, error: "forbidden" });
-              return;
-            }
-            const sessionId = String((await readJson(request))["sessionId"] ?? "");
-            if (!pending.has(sessionId)) {
-              respondJson(response, 404, { ok: false, error: "没有等待中的自动继续" });
-              return;
-            }
-            if (sub === "/cancel") clear(sessionId, "手动取消");
-            else await fire(sessionId);
-            respondJson(response, 200, { ok: true });
-            return;
-          }
-          respondJson(response, 404, { ok: false, error: "not found" });
-        },
-      }),
-    "dsh-config: auto-continue API",
-  );
+  const impl: AutoContinueImpl = {
+    list: () => Object.fromEntries(pending),
+    cancel: (sessionId) => clear(sessionId, "手动取消"),
+    continueNow: (sessionId) => fire(sessionId),
+    has: (sessionId) => pending.has(sessionId),
+  };
   ctx.effect(
     () => () => {
       for (const timer of timers.values()) clearTimeout(timer);
@@ -358,4 +377,5 @@ export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
     },
     "dsh-config: auto-continue timers",
   );
+  return { impl, changes };
 }

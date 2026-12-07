@@ -1,8 +1,11 @@
 /**
- * 输入框上方的提示条：这个会话额度用完了、几点自动继续，可以取消或立即继续（宿主见 auto-continue.ts）。
+ * 输入框上方的提示条：这个会话额度用完了、几点自动继续，可以取消或立即继续。
+ * 数据经 Remote 服务 dshAutoContinue 的 watch 流推来（宿主见 auto-continue.ts）。
  */
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { remoteApi, subscribe } from "./remote.ts";
+import { NS } from "../remote/contribution.ts";
 
 interface Pending {
   at: number;
@@ -11,49 +14,32 @@ interface Pending {
   reason: string;
 }
 
-const ROUTE = "/dsh-config/auto-continue";
 let snapshot: Record<string, Pending> = {};
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setTimeout> | undefined;
+let unsubscribe: (() => void) | undefined;
 
-async function refresh(): Promise<void> {
-  try {
-    const response = await fetch(ROUTE, { cache: "no-store" });
-    if (!response.ok) return;
-    const body = (await response.json()) as { sessions?: Record<string, Pending> };
-    const next = body.sessions ?? {};
-    if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
-      snapshot = next;
-      for (const listener of listeners) listener();
-    }
-  } catch {
-    // 宿主没装这个模块：不显示
-  }
-}
-
-function subscribe(listener: () => void): () => void {
+function subscribeStore(listener: () => void): () => void {
   listeners.add(listener);
-  if (listeners.size === 1) {
-    const loop = () => {
-      void refresh().finally(() => {
-        if (listeners.size > 0) timer = setTimeout(loop, 15_000);
-      });
-    };
-    loop();
-  }
+  unsubscribe ??= subscribe(
+    NS.autoContinue,
+    "auto-continue",
+    (api, signal) => api.dshAutoContinue.watch(signal),
+    (next) => {
+      snapshot = next;
+      for (const notify of listeners) notify();
+    },
+  );
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) clearTimeout(timer);
+    if (listeners.size === 0) {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    }
   };
 }
 
-async function act(action: "cancel" | "now", sessionId: string): Promise<void> {
-  await fetch(`${ROUTE}/${action}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-dsh-config": "auto-continue" },
-    body: JSON.stringify({ sessionId }),
-  }).catch(() => undefined);
-  await refresh();
+async function act(action: "cancel" | "continueNow", sessionId: string): Promise<void> {
+  await remoteApi(NS.autoContinue)?.dshAutoContinue[action](sessionId);
 }
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
@@ -80,7 +66,7 @@ function remaining(ms: number): string {
 const WINDOW_LABEL = { "5h": "5 小时限额", weekly: "周 / 月限额", unknown: "额度" } as const;
 
 export function AutoContinueDock({ sessionId }: { sessionId?: string }) {
-  const plan = useSyncExternalStore(subscribe, () => (sessionId === undefined ? undefined : snapshot[sessionId]));
+  const plan = useSyncExternalStore(subscribeStore, () => (sessionId === undefined ? undefined : snapshot[sessionId]));
   const [, tick] = useState(0);
   useEffect(() => {
     if (plan === undefined) return;
@@ -122,7 +108,7 @@ export function AutoContinueDock({ sessionId }: { sessionId?: string }) {
         {WINDOW_LABEL[plan.window]}用完了，将在 <b style={{ color: "var(--dsw-alias-label-primary)" }}>{clockLabel(plan.at)}</b>
         （{remaining(plan.at - Date.now())}后）自动继续
       </span>
-      <button type="button" style={button} onClick={() => void act("now", sessionId)}>
+      <button type="button" style={button} onClick={() => void act("continueNow", sessionId)}>
         立即继续
       </button>
       <button type="button" style={button} onClick={() => void act("cancel", sessionId)}>

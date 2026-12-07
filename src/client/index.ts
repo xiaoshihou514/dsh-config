@@ -20,8 +20,9 @@ import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, officeHost, settingsHost, nat
 import { ComposerAvatar, HeroAvatar, avatarHost } from "./office/SessionAvatar.tsx";
 import { registerTerminal } from "./terminal/index.tsx";
 import { AutoContinueDock } from "./AutoContinueDock.tsx";
+import { mountRemote } from "./remote.ts";
 
-export const inject = ["slots"];
+export const inject = ["slots", "remote"];
 
 const layoutRef: { current: { selectPanel(panelId: null): void } | undefined } = { current: undefined };
 
@@ -43,7 +44,7 @@ function SidebarFooterActions({ wide }: { wide: boolean }) {
   );
 }
 
-export function apply(ctx: Context): void {
+export async function apply(ctx: Context): Promise<() => Promise<void>> {
   // 侧边栏底部（设置上方）：办公室 + 用量。root 列表槽位，owner 传 wide。
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register(
     { name: "sidebar.footer.action", id: "usage", order: 0 },
@@ -168,4 +169,11 @@ export function apply(ctx: Context): void {
       "dsh-config: office host",
     );
   });
+  // 宿主 Remote 服务（dshAutoContinue 等）：挂载手写描述；失败时（宿主未升级）不影响其余界面。
+  try {
+    return await mountRemote(ctx);
+  } catch (error) {
+    console.warn("[dsh-config] Remote 挂载失败：", error);
+    return async () => undefined;
+  }
 }

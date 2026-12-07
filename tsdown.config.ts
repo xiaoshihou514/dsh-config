@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig } from "tsdown";
+import { tc39Decorators } from "./scripts/tc39-decorators.ts";
 
 const clientExternals = ["react", "react/jsx-runtime", "react-dom"];
 
@@ -38,6 +39,9 @@ export default defineConfig([
     outDir: "lib",
     platform: "node",
     splitting: false,
+    // Remote 方法的参数名就是线上字段名：不能压缩
+    minify: false,
+    plugins: [tc39Decorators],
   },
   {
     // 办公室 3D 场景：浏览器 ESM，由宿主路由按需提供，不进主 client bundle。
