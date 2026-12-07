@@ -29,6 +29,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
+import z from "@deepseek-ai/schemastery";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SubprocessRuntime, SubprocessTerminalHandle } from "@deepseek-ai/dsh-subprocess";
 import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
@@ -356,7 +357,14 @@ export class TerminalRemote extends TypertRemoteService {
   }
 }
 
-export function apply(ctx: Context): void {
+export const Config = z.object({
+  /** 终端停止输出多少秒后，侧边栏的转圈动画变回空闲。 */
+  idleAfterSeconds: z.number().min(1).default(10),
+  /** 列表「最近活动」时刻最快多少秒推进一次（广播与落盘的节流）。 */
+  activityThrottleSeconds: z.number().min(1).default(15),
+});
+
+export function apply(ctx: Context, config: { idleAfterSeconds?: number; activityThrottleSeconds?: number } = {}): void {
   const logger = ctx.logger("dsh-config-terminal");
   const host = ctx as unknown as {
     sessionController: SessionController;
@@ -420,8 +428,8 @@ export function apply(ctx: Context): void {
   const runningSessions = new Map<string, ReturnType<typeof setTimeout>>();
   /** 上次广播 activity 的时刻（节流）。 */
   const activityEmittedAt = new Map<string, number>();
-  const ACTIVITY_THROTTLE_MS = 15_000;
-  const IDLE_AFTER_MS = 10_000;
+  const ACTIVITY_THROTTLE_MS = (config.activityThrottleSeconds ?? 15) * 1000;
+  const IDLE_AFTER_MS = (config.idleAfterSeconds ?? 10) * 1000;
 
   const setRunning = (sessionId: string, running: boolean): void => {
     try {

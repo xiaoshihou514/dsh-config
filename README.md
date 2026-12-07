@@ -24,5 +24,6 @@
 | `dsh-config/auto-continue` | `enabled`、`graceSeconds`（到点后再等几秒，默认 60）、`minWaitMinutes`（恢复快于几分钟不算额度用完，默认 2）、`message`（到点发的消息） |
 | `dsh-config/opencode-backend` | `idleMinutes`（opencode serve 闲置几分钟后结束，默认 15，0 为不回收） |
 | `dsh-config/session-activity` | `promoteWorkspace`（会话有活动时把所属工作区移到侧边栏最前，默认开） |
+| `dsh-config/terminal-host` | `idleAfterSeconds`（停止输出多少秒后转圈变回空闲，默认 10）、`activityThrottleSeconds`（最近活动时刻最快多少秒推进一次，默认 15） |
 
 `dsh-config/opencode`（Clash 自动换节点、限流重试）、`dsh-config/overflow-recovery`（`maxOverflowCompactions`）、`dsh-config/inject-once`（`prompt`，备忘录本身在该行的配置页里编辑）的参数见各自源码的 `Config`。
