@@ -16,7 +16,7 @@ import { createElement } from "react";
 import { UsageTrigger } from "./UsageTrigger.tsx";
 import { InjectOnceCard } from "./InjectOnceCard.tsx";
 import { TurnNotify } from "./TurnNotify.tsx";
-import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, officeHost, settingsHost, nativeSettingsOpener } from "./office/OfficeShell.tsx";
+import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, layoutHost, officeHost, settingsHost, nativeSettingsOpener } from "./office/OfficeShell.tsx";
 import { ComposerAvatar, HeroAvatar, avatarHost } from "./office/SessionAvatar.tsx";
 import { registerTerminal } from "./terminal/index.tsx";
 import { AutoContinueDock } from "./AutoContinueDock.tsx";
@@ -85,10 +85,13 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   ctx.effect(() => () => { settingsHost.current = undefined; }, "dsh-config: office settings host");
   // 布局服务（切回对话面板用）：可选。
   ctx.inject(["layout"], (scoped) => {
-    layoutRef.current = (scoped as unknown as { layout: { selectPanel(panelId: null): void } }).layout;
+    const layout = (scoped as unknown as { layout: { selectPanel(panelId: null): void; toggleSidebar(): void } }).layout;
+    layoutRef.current = layout;
+    layoutHost.toggleSidebar = () => layout.toggleSidebar();
     scoped.effect(
       () => () => {
         layoutRef.current = undefined;
+        layoutHost.toggleSidebar = undefined;
       },
       "dsh-config: office layout ref",
     );

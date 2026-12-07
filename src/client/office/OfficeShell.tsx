@@ -151,6 +151,7 @@ export function prefetchScene(): () => void {
 
 export function OfficeToggle({ wide }: { wide: boolean }) {
   const { on } = useOffice();
+  sidebarWide = wide;
   useEffect(() => prefetchScene(), []);
   return (
     <>
@@ -413,6 +414,26 @@ const SIDE_W = 340;
 let overlayElement: HTMLElement | null = null;
 /** 侧边栏里的「办公室」开关：对话展开时成员栏正好盖住原生侧边栏，宽度按它量（不去读原生布局的节点）。 */
 let toggleElement: HTMLElement | null = null;
+/** 原生侧边栏是否展开（「办公室」开关的 wide 属性）。 */
+let sidebarWide = true;
+
+/** 原生布局操作（由入口注入 ctx.layout）。 */
+export const layoutHost: { toggleSidebar?: (() => void) | undefined } = {};
+
+/**
+ * 对话展开时成员栏要盖住原生侧边栏、让出右边整块给对话（终端会话也在这里，宽度要对）。
+ * 原生侧边栏收起时只有一条窄栏，成员栏会压住对话左边：这时先把原生侧边栏展开，回到 3D 办公室时再收回。
+ */
+function useSidebarForChat(active: boolean): void {
+  useEffect(() => {
+    if (!active || sidebarWide || layoutHost.toggleSidebar === undefined) return;
+    layoutHost.toggleSidebar();
+    return () => {
+      // 期间你自己又收起了，就不再动它
+      if (sidebarWide) layoutHost.toggleSidebar?.();
+    };
+  }, [active]);
+}
 
 /** 对话展开时成员栏的宽度：盖住原生侧边栏（开关在侧边栏里，右沿外加侧边栏内边距）；侧边栏收起时用默认宽度。 */
 function useSideWidth(active: boolean): number {
@@ -425,11 +446,20 @@ function useSideWidth(active: boolean): number {
     if (!active) return;
     const update = () => setWidth(measure());
     update();
+    // 原生侧边栏展开有过渡动画：开关的宽度跟着变，盯住它
     const observer = new ResizeObserver(update);
-    if (toggleElement !== null) observer.observe(toggleElement);
+    const watched = toggleElement;
+    if (watched !== null) observer.observe(watched);
+    const settle = window.setInterval(() => {
+      update();
+      if (toggleElement !== null && toggleElement !== watched) observer.observe(toggleElement);
+    }, 200);
+    const stopSettle = window.setTimeout(() => window.clearInterval(settle), 1_500);
     window.addEventListener("resize", update);
     return () => {
       observer.disconnect();
+      window.clearInterval(settle);
+      window.clearTimeout(stopSettle);
       window.removeEventListener("resize", update);
     };
   }, [active]);
@@ -448,6 +478,7 @@ export function OfficeOverlay(props: {
   useWorkspaces?: Selector<unknown>;
 }) {
   const { on, chatOpen } = useOffice();
+  useSidebarForChat(on && chatOpen);
   const sideWidth = useSideWidth(on && chatOpen);
   // Esc：对话展开时回到 3D 办公室（别的组件已处理的 Esc 不抢）。
   useEffect(() => {
