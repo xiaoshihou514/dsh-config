@@ -20,3 +20,5 @@
       name: dsh-config/team-model
     - id: dsh-config-terminal
       name: dsh-config/terminal-host
+    - id: dsh-config-auto-continue
+      name: dsh-config/auto-continue

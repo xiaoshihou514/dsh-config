@@ -19,6 +19,7 @@ import { TurnNotify } from "./TurnNotify.tsx";
 import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, officeHost, settingsHost, nativeSettingsOpener } from "./office/OfficeShell.tsx";
 import { ComposerAvatar, HeroAvatar, avatarHost } from "./office/SessionAvatar.tsx";
 import { registerTerminal } from "./terminal/index.tsx";
+import { AutoContinueDock } from "./AutoContinueDock.tsx";
 
 export const inject = ["slots"];
 
@@ -66,6 +67,10 @@ export function apply(ctx: Context): void {
   // 输入框左上角头像：列表槽位必须带 id，会话作用域（组件自取 sessionId 与 useSession）。
   ctx.slots.inject("conversation.input.overlay", () => ctx.slots.register({ name: "conversation.input.overlay", id: "dsh-config-avatar" }, ComposerAvatar));
   ctx.slots.inject("conversation.hero.brand.mark", () => ctx.slots.register({ name: "conversation.hero.brand.mark" }, HeroAvatar));
+  // 额度用完、等待自动继续时，输入框上方的提示条（宿主 auto-continue.ts）。
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register({ name: "conversation.input.dock", id: "dsh-config-auto-continue" } as never, AutoContinueDock as never),
+  );
   // 终端会话：主区域换成终端、侧边栏入口与标记。
   registerTerminal(ctx);
   // 头像取全局默认模型。

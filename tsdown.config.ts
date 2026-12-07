@@ -30,6 +30,7 @@ export default defineConfig([
       "agent-office": "src/agent-office.ts",
       "team-model": "src/team-model.ts",
       "terminal-host": "src/terminal-host.ts",
+      "auto-continue": "src/auto-continue.ts",
     },
     dts: true,
     fixedExtension: false,

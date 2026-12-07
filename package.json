@@ -52,6 +52,10 @@
     "./terminal-host": {
       "types": "./lib/terminal-host.d.ts",
       "default": "./lib/terminal-host.js"
+    },
+    "./auto-continue": {
+      "types": "./lib/auto-continue.d.ts",
+      "default": "./lib/auto-continue.js"
     }
   },
   "files": [

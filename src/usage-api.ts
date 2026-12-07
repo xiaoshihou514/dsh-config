@@ -1033,7 +1033,7 @@ function opencodexBin(): string {
 }
 
 /** 执行本地 CLI 取配额报告；失败抛错由调用方降级。 */
-async function fetchOpencodexReport(): Promise<unknown> {
+export async function fetchOpencodexReport(): Promise<unknown> {
   const output = await new Promise<string>((resolve, reject) => {
     const child = spawn(opencodexBin(), ["provider", "quota", "--json"], {
       timeout: 8_000,
