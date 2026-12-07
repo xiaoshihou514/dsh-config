@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenCode free models",
+    "description": "Adds the opencode-free provider: pick any *-free model and the turn runs on a local opencode serve. Rotates Clash exits on rate limits."
+  }
+}

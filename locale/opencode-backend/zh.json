@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenCode 后端",
+    "description": "第一次用到时拉起 opencode serve，闲置一段时间（idleMinutes）后结束。"
+  }
+}

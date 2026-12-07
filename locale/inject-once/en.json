@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt memo",
+    "description": "Injects a saved memo into new sessions once. Edit it from this row's settings."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenCode backend",
+    "description": "Starts opencode serve on first use and stops it after it stays idle (idleMinutes)."
+  }
+}

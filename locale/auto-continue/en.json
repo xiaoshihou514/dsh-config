@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto-continue after quota reset",
+    "description": "When a turn stops because a 5-hour or weekly quota ran out, sends a continue message to the session after the reset time. A bar above the composer shows when; cancel it there."
+  }
+}

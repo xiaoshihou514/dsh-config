@@ -15,6 +15,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import z from "@deepseek-ai/schemastery";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -67,7 +68,7 @@ const USD_PRICED_PROVIDERS = new Set([
 ]);
 
 /** 美元兑人民币固定折算汇率（估算口径，不随行市浮动）。 */
-const USD_CNY = 7.2;
+let USD_CNY = 7.2;
 
 /** 一档美元牌价（美元 / 百万 tokens）：输入 / 缓存读 / 缓存写 / 输出。 */
 interface UsdRate {
@@ -1114,7 +1115,23 @@ function respondJson(
   response.end(JSON.stringify(body));
 }
 
-export function apply(ctx: Context): void {
+export const Config = z.object({
+  /** 美元牌价折人民币的固定汇率（估算口径）。 */
+  usdToCny: z.number().min(0.01).default(7.2),
+  /** 打开用量面板时导入 Claude Code 的命令行用量。 */
+  importClaudeCode: z.boolean().default(true),
+  /** 打开用量面板时导入 Antigravity（agy）的命令行用量。 */
+  importAgy: z.boolean().default(true),
+});
+
+export interface UsageConfig {
+  usdToCny?: number;
+  importClaudeCode?: boolean;
+  importAgy?: boolean;
+}
+
+export function apply(ctx: Context, config: UsageConfig = {}): void {
+  USD_CNY = config.usdToCny ?? 7.2;
   const headers = new WeakMap<object, Header>();
   const path = dataPath();
   let file: UsageFile = emptyFile();
@@ -1320,8 +1337,8 @@ export function apply(ctx: Context): void {
         });
         added++;
       };
-      await scanClaudeCode(state, onUsage);
-      await scanAgy(state, onUsage);
+      if (config.importClaudeCode !== false) await scanClaudeCode(state, onUsage);
+      if (config.importAgy !== false) await scanAgy(state, onUsage);
       // 进度变了也要落盘（即使这轮没有新用量，文件被改写时进度会前移）；什么都没变就不动缓存
       if (added > 0) refreshCache(file);
       if (added > 0 || JSON.stringify(state) !== before) scheduleSave();

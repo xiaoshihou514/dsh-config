@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "终端会话",
+    "description": "侧边栏会话可以是 kitty 式多标签分屏终端，用「新会话」右边的终端按钮新建。shell 以你的用户权限运行；重启后打开会话时接着跑 Claude Code、Codex、agy 的会话。"
+  }
+}

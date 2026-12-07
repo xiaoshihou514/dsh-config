@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "用量记账",
+    "description": "记录 DSH 会话、Claude Code、Antigravity 的词元用量，按 API 牌价估算费用，并为「用量」面板提供各家限额。打开面板时读取 ~/.claude 与 ~/.gemini/antigravity-cli。"
+  }
+}

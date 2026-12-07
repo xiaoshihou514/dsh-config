@@ -23,12 +23,31 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type {} from "@deepseek-ai/dsh-host-webserver";
+import z from "@deepseek-ai/schemastery";
 import { fetchOpencodexReport, normalizeOpencodexQuota } from "./usage-api.ts";
 
 export const name = "dsh-config-auto-continue";
 export const inject = ["sessions", "agents", "sessionController", "webServer"];
 
 export const ROUTE = "/dsh-config/auto-continue";
+
+export const Config = z.object({
+  /** 额度用完后到点自动继续。 */
+  enabled: z.boolean().default(true),
+  /** 到了重置时刻再等多少秒（服务端时钟、配额刷新的余量）。 */
+  graceSeconds: z.number().min(0).default(60),
+  /** 恢复得比这更快（分钟）的不算额度用完，交给 DSH 自己的重试。 */
+  minWaitMinutes: z.number().min(0).default(2),
+  /** 到点时发给会话的消息。 */
+  message: z.string().default("（额度已重置，自动继续）请接着刚才没做完的工作继续。"),
+});
+
+export interface AutoContinueConfig {
+  enabled?: boolean;
+  graceSeconds?: number;
+  minWaitMinutes?: number;
+  message?: string;
+}
 const HEADER = "x-dsh-config";
 const HEADER_VALUE = "auto-continue";
 /** 到了重置时刻再多等这么久（服务端时钟、配额刷新的余量）。 */
@@ -175,8 +194,11 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: AutoContinueConfig = {}): void {
   const logger = ctx.logger("dsh-config-auto-continue");
+  const graceMs = (config.graceSeconds ?? GRACE_MS / 1000) * 1000;
+  const minWaitMs = (config.minWaitMinutes ?? MIN_WAIT_MS / 60_000) * 60_000;
+  const continueText = config.message ?? CONTINUE_TEXT;
   const host = ctx as unknown as {
     agents: { get(id: string): AgentLike | undefined };
     sessions: { flush(session: unknown): Promise<boolean> };
@@ -226,7 +248,7 @@ export function apply(ctx: Context): void {
       }
       pending.delete(sessionId);
       save();
-      agent.followup(createUserMessage({ content: [{ type: "text", text: CONTINUE_TEXT }], source: { kind: "schedule" } } as never));
+      agent.followup(createUserMessage({ content: [{ type: "text", text: continueText }], source: { kind: "schedule" } } as never));
       await host.sessions.flush(agent.session);
       logger.info("会话 %s 额度已重置，自动继续", sessionId);
     } catch (error) {
@@ -266,7 +288,7 @@ export function apply(ctx: Context): void {
       if (pending.has(session.id)) clear(session.id, "会话开始了新的一轮");
       return;
     }
-    if (event.type !== "turn/end") return;
+    if (event.type !== "turn/end" || config.enabled === false) return;
     const data = event.data as { turn?: number; reason?: { kind?: string; error?: { message?: unknown; code?: unknown } } };
     if (data.reason?.kind !== "error") return;
     const message = typeof data.reason.error?.message === "string" ? data.reason.error.message : "";
@@ -281,9 +303,9 @@ export function apply(ctx: Context): void {
         const provider = quotaProviderOf(context?.provider, context?.model);
         if (provider !== undefined) resetAt = await quotaResetAt(provider);
       }
-      if (resetAt === undefined || resetAt - event.time < MIN_WAIT_MS) return;
+      if (resetAt === undefined || resetAt - event.time < minWaitMs) return;
       const plan: PendingContinue = {
-        at: resetAt + GRACE_MS,
+        at: resetAt + graceMs,
         resetAt,
         window: parsed.window,
         turn,

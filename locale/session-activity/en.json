@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session activity ordering",
+    "description": "Moves sessions and their workspaces up when the agent replies."
+  }
+}

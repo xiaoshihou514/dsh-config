@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenCode 免费模型",
+    "description": "新增 opencode-free 供应商：选中任意 *-free 模型，整轮交给本机 opencode serve 执行；限流时自动切换 Clash 出口。"
+  }
+}

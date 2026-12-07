@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Terminal sessions",
+    "description": "A sidebar session can be a kitty-style terminal with tabs and splits. Create one with the terminal button next to New session. Shells run with your user permissions; Claude Code, Codex and agy sessions resume when you reopen the session after a restart."
+  }
+}

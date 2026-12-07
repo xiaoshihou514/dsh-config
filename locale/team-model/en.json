@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Teammate model choice",
+    "description": "Lets the lead pick a model for each teammate within the subagent allow-list."
+  }
+}

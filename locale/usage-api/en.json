@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Usage accounting",
+    "description": "Records token usage of DSH sessions, Claude Code and Antigravity, estimates cost from API prices, and reports provider quotas for the Usage panel. Reads ~/.claude and ~/.gemini/antigravity-cli when the panel opens."
+  }
+}

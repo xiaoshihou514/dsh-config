@@ -16,6 +16,7 @@
  */
 
 import type { Context } from "@deepseek-ai/cordis";
+import z from "@deepseek-ai/schemastery";
 
 export const name = "dsh-config-session-activity";
 export const inject = ["sessions", "workspaceRegistry"];
@@ -52,16 +53,22 @@ async function promoteWorkspace(
   }
 }
 
-export function apply(ctx: Context): void {
+export const Config = z.object({
+  /** 会话有活动时把所属工作区移到侧边栏最前。 */
+  promoteWorkspace: z.boolean().default(true),
+});
+
+export function apply(ctx: Context, config: { promoteWorkspace?: boolean } = {}): void {
+  const promote = config.promoteWorkspace !== false;
   ctx.on("session/event", (session, event) => {
     // 助手回复：推进列表活动 + 所属工作区移到最前。
     if (event.type === "assistant/message") {
       ctx.emit("api-session/activity", session.id, event.time);
-      void promoteWorkspace(ctx, session.header.cwd);
+      if (promote) void promoteWorkspace(ctx, session.header.cwd);
       return;
     }
     // 用户直接发送的消息：官方已推进列表活动，这里只补工作区顺序。
-    if (event.type === "user/message" && event.data.source.kind === "user") {
+    if (promote && event.type === "user/message" && event.data.source.kind === "user") {
       void promoteWorkspace(ctx, session.header.cwd);
     }
   });

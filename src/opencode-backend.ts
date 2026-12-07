@@ -23,6 +23,7 @@ import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
+import z from "@deepseek-ai/schemastery";
 import type {} from "@deepseek-ai/dsh-host-webserver";
 
 export const name = "dsh-config-opencode-backend";
@@ -108,7 +109,7 @@ let active: { origin: string; port: number } | undefined;
  * serve 连同它拉起的插件进程（如 codegraph）常驻要占三四百兆内存，而免费模型不常用：
  * 只在真正要用时拉起，闲置 IDLE_MS 且没有进行中的请求就结束它，下次用时再拉起
  * （opencode 的会话存在磁盘上，重新拉起后照样能接着用）。 */
-const IDLE_MS = 15 * 60_000;
+let IDLE_MS = 15 * 60_000;
 let lastUse = 0;
 let inflight = 0;
 
@@ -180,7 +181,7 @@ async function stopBackend(): Promise<boolean> {
 /** 闲置检查（apply 里每分钟一次）。 */
 async function reapIdle(log: (message: string) => void): Promise<void> {
   if (active === undefined || booting === undefined || inflight > 0) return;
-  if (Date.now() - lastUse < IDLE_MS) return;
+  if (IDLE_MS === 0 || Date.now() - lastUse < IDLE_MS) return;
   if (await stopBackend()) log(`opencode serve 闲置 ${IDLE_MS / 60_000} 分钟，已结束（下次用时再拉起）`);
 }
 
@@ -343,7 +344,13 @@ export function forwardTo(
   }
 }
 
-export function apply(ctx: Context): void {
+export const Config = z.object({
+  /** opencode serve 闲置多少分钟后结束（下次用时再拉起）；0 表示不回收。 */
+  idleMinutes: z.number().min(0).default(15),
+});
+
+export function apply(ctx: Context, config: { idleMinutes?: number } = {}): void {
+  IDLE_MS = (config.idleMinutes ?? 15) * 60_000;
   ctx.effect(
     () =>
       ctx.webServer.register({
