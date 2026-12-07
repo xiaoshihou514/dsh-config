@@ -1,14 +1,14 @@
-# Token 用量面板
+# 词元用量面板
 
 > **2026-10-17 适配 dsh 0.2.0-rc.2**：记账来源由 `assistant/chunk`（usage 块）+ `assistant/message` 双路改为**仅 `assistant/message`**（0.2.0 usage 直接挂在事件数据上，chunk 事件已移除）；会话事件读取改用 `session.snapshotEvents()`。入口槽位（`sidebar.footer.action`）与界面不变。
 
-dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar.footer.action`）中提供 Token 用量统计，点击打开自绘弹窗。历程：2026-08-17 先挂在「设置 → 插件」卡片，随后改为独立设置分区（`settings.section`），再按用户要求删除分区入口、只保留侧边栏按钮（设置导航图标是壳层硬编码的，外部插件换不了）。
+dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar.footer.action`）中提供词元用量统计，点击打开自绘弹窗。历程：2026-08-17 先挂在「设置 → 插件」卡片，随后改为独立设置分区（`settings.section`），再按用户要求删除分区入口、只保留侧边栏按钮（设置导航图标是壳层硬编码的，外部插件换不了）。
 
 ## 数据
 
 - 用量记录保存在 `$DSH_HOME/dsh-config/usage.json`（**v2 结构**：`days` 为按「自然日 ×（项目 × 模型）」提前聚合的桶（费用含峰谷拆分），`today` 仅保留当前自然日逐条明细，跨天自动折叠；v1 全量 `records` 首次加载时自动迁移为 v2）。
 - `deepseek-official` 的 `deepseek-flash`（含旧名 `deepseek-v4-flash`）/ `deepseek-v4-pro` 按官方峰谷单价计费，见下文「DeepSeek 峰谷计费」。
-- **美元牌价估算档（2026-11-13 起）**：`opencodex`、`openai-codex`、`github-copilot` 下的模型按各家 API 官方牌价**估算**费用——美元价 × 固定汇率 7.2 折人民币，单一价（峰谷规则不适用），费用字段为估算参考值。表在 `usage-api.ts` 的 `USD_PRICE`（2026-12-05 逐项对照官方定价页补齐、核对）。口径：
+- **美元牌价估算档（2026-11-13 起）**：`opencodex`、`openai-codex`、`github-copilot` 下的模型按各家 API 官方牌价**估算**费用——美元价 × 固定汇率折人民币（默认 7.2，插件配置 `usdToCny` 可改），单一价（峰谷规则不适用），费用字段为估算参考值。表在 `usage-api.ts` 的 `USD_PRICE`（2026-12-05 逐项对照官方定价页补齐、核对）。口径：
   - 单位美元/百万词元：输入 / 缓存读 / 缓存写 / 输出；缓存写取短时效档（Anthropic 5 分钟 / OpenAI 30 分钟），官方不列缓存写价的（xAI、Gemini、Kimi、Meta、MAI、Mistral）按输入价计。
   - 键取模型名末段；Copilot 的点号写法（`claude-sonnet-5.5`、`claude-haiku-4.5`）先规整成横线再查。`claude-sonnet-5` 与 `claude-sonnet-5-5` 缓存读价不同（0.20 与 0.10），不要合并。
   - `--fast` 变体（Anthropic fast mode、OpenAI Fast（原 priority processing）、xAI 优先处理）按标准价 ×2 现算，不单列。
@@ -27,11 +27,11 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 - `opencodex` 2026-11-13 起纳入记账（此前该供应商所有事件被白名单丢弃，属漏记缺陷）；历史漏记部分已用一次性回填脚本补齐（脚本已删除，需要时从提交 f15b21e 取回 `scripts/backfill-usage.mjs`；必须在 dsh 停机时运行，宿主运行中会用内存状态覆盖外部修改）。
 - 缓存写入按缓存未命中输入计费。
 - 记录以 `sessionId:turn:step` 去重；0.2.0 起 usage 直接挂在 `assistant/message` 事件数据上，逐条各记一条。
-- 前端每 15 秒轮询 `/dsh-config/usage` 刷新（该接口要求 `x-dsh-config: usage-calendar` 请求头）。
+- 前端不轮询：面板打开时经 Remote 流 `dshUsage.watch` 订阅（见 [remote.md](remote.md)），宿主先推一份当前用量（不含导入进度 `imports`），之后有新记录才推，最快 3 秒一次；面板关上即退订。
 
 ## 命令行代理的用量（Claude Code、Antigravity）
 
-`src/usage-cli.ts` 从两家命令行代理自己的记录里读用量。**打开用量面板时才读**：面板请求 `/dsh-config/usage` 时顺带增量读一轮（最多等 3 秒，没读完先回现有数据，下一次 15 秒轮询拿到），面板开着期间随轮询继续读，10 秒内不重复读；面板没打开时不读。第一次会读完全部历史：
+`src/usage-cli.ts` 从两家命令行代理自己的记录里读用量。**打开用量面板时才读**：`dshUsage.watch` 订阅期间，打开时增量读一轮，之后每分钟一轮（同一时间只跑一轮，10 秒内不重复读）；读到新用量就随推送到面板。面板没打开时不读。插件配置 `importClaudeCode`、`importAgy`（默认都开）可分别关掉。第一次会读完全部历史：
 
 | 来源 | 记录在哪 | 怎么读 | 面板里的模型键 |
 |---|---|---|---|
@@ -43,13 +43,13 @@ dsh-config 在 DSH Web **侧边栏设置上方的「用量」入口**（`sidebar
 - **费用**：两家都按 API 牌价估算（同上文美元档）；Claude Code 默认用 1 小时档缓存，这部分按输入价 2 倍计。
 - **项目**：工作目录最后一段，与 DSH 会话同名的项目会合在一起。
 - 不单设来源筛选：命令行用量与 DSH 用量混在一起统计，按模型（`claude-code/…`、`agy/…`）或项目筛选即可区分。
-- **限额圆环**（`src/usage-cli-quota.ts`，面板下方 Copilot 之后，`/dsh-config/provider-status?kind=claude-code|agy`，60 秒缓存）：
+- **限额圆环**（`src/usage-cli-quota.ts`，面板下方 Copilot 之后，`dshUsage.providerStatus("claude-code" | "agy")`，60 秒缓存）：
   - Claude Code：用它自己的登录令牌（`~/.claude/.credentials.json`）只读查 `api.anthropic.com/api/oauth/usage`，双环为 5 小时 / 本周，Opus、Sonnet 等按模型的周限额进悬停说明。令牌过期时**不替它刷新**（刷新会轮换令牌，可能把正在运行的 Claude Code 登出），改用 `~/.claude.json` 里 Claude Code 上次查到的缓存（`cachedUsageUtilization`），说明里写数据时间；缓存里已过重置时刻的窗口按 0 画。
   - Antigravity：执行 `agy usage --json`，额度分 Gemini 组与 Claude 与 GPT 组，各有本周 / 5 小时；圆环画 Gemini 组，另一组写进说明，停用的窗口（如周额度用完后 5 小时额度停用）不画。
 
 ## DeepSeek 峰谷计费
 
-DeepSeek 官方 2026-08-17 起改用峰谷计价，闲时价格为高峰的一半（元 / 百万 tokens）。北京时间 2026-09-10 12:00 起 V4.1 Flash 上线（`deepseek-flash`，旧名 `deepseek-v4-flash` 路由到它）并降价，高峰也改为只算**工作日**（周一至周五 9:00-12:00、14:00-18:00；周末与法定节假日全天闲时——这里不认节假日，节假日按工作日计）：
+DeepSeek 官方 2026-08-17 起改用峰谷计价，闲时价格为高峰的一半（元 / 百万词元）。北京时间 2026-09-10 12:00 起 V4.1 Flash 上线（`deepseek-flash`，旧名 `deepseek-v4-flash` 路由到它）并降价，高峰也改为只算**工作日**（周一至周五 9:00-12:00、14:00-18:00；周末与法定节假日全天闲时——这里不认节假日，节假日按工作日计）：
 
 | 模型 | 生效 | 缓存命中 高峰 / 闲时 | 未命中输入 高峰 / 闲时 | 输出 高峰 / 闲时 |
 | --- | --- | --- | --- | --- |
@@ -61,27 +61,30 @@ DeepSeek 官方 2026-08-17 起改用峰谷计价，闲时价格为高峰的一�
 
 ## 实现
 
-- Host 半侧：`src/usage-api.ts`（记账 + `/dsh-config/usage` 只读接口）。
-- 浏览器半侧：`src/client/index.ts`（分区 + 侧边栏入口注册）与 `src/client/UsageSection.tsx`（面板 UI）。
+- 宿主半侧：`src/usage-api.ts`（记账 + Remote 服务 `dshUsage`，即 `UsageRemote`，只给本机所有者）：
+  - `watch()`：推送流，用量有变化才推（`Changes`，最短间隔 3 秒）；订阅期间导入命令行用量（见上）。
+  - `providerStatus(kind)`：一家供应商的余额 / 限额，`kind` 为 `deepseek`、`zai`、`copilot`、`opencodex`、`claude-code`、`agy`，宿主持凭据代取、60 秒缓存；未知的 `kind` 报 `dshUsage/unknown-provider`。面板打开时读一遍，之后每分钟重读。
+  - 插件配置（`Config`）：`usdToCny`（美元折人民币汇率，默认 7.2）、`importClaudeCode`、`importAgy`（是否导入两家命令行用量，默认开）。
+- 浏览器半侧：`src/client/index.ts`（侧边栏入口注册）与 `src/client/UsageSection.tsx`（面板界面，经 `client/remote.ts` 的 `subscribe` 订阅用量）。
 - 入口：注册 `sidebar.footer.action`（id `usage`、order 0），在**设置入口上方**渲染自带图标的「用量」按钮（宽栏图标+文字、窄栏圆形图标，样式逐项对齐设置触发器 `.trigger`），点击打开自绘弹窗（`src/client/UsageTrigger.tsx`，外壳逐项对齐设置弹窗 SettingsRoot：`bg-layer-2`、无边框、lv3 阴影、54px 顶栏、官方关闭按钮）。图标由插件自己控制，不依赖壳层按 id 硬编码的图标映射。
 - 图标：`src/client/icons.tsx` 从 `@deepseek-ai/dsh-client-ui-primitives`（`src/icons`，ic*ds*\* 字形）**内联**了 5 个 SVG。不直接 import 该包：其已发布 lib 没有 icons-only 子入口，根入口会连带 markdown/katex 图（含 `katex.min.css` 实引），tsdown 无法打包（需 `@tsdown/css`），且 `treeshake: { moduleSideEffects: false }` 挡不住 css-guard 的加载。
 
 ## 界面（2026-08-17 重做，参考 Codex 用量页）
 
-- 顶部 5 个指标卡：累计 Token 数 / 单日峰值 Token / 累计费用 / 当前连续天数 / 最长连续天数（连续天数按本地日聚合，截至最近有记录的一天）。
-- 「Token 活动」卡片内 GitHub 式热力图，按 token 量分 5 级着色（0 级为 `--dsw-alias-bg-layer-2`，1-4 级把 `--dsw-alias-state-success-primary` 混入，随主题自适应）：
+- 顶部 5 个指标卡：累计词元数 / 单日峰值词元 / 累计费用 / 当前连续天数 / 最长连续天数（连续天数按本地日聚合，截至最近有记录的一天）。
+- 「词元活动」卡片内 GitHub 式热力图，按词元量分 5 级着色（0 级为 `--dsw-alias-bg-layer-2`，1-4 级把 `--dsw-alias-state-success-primary` 混入，随主题自适应）：
   - 每日：一年 52 周 × 7 天，列向铺满整行（flex 拉伸，格约 11px 见方），左侧一~日全星期标签，下方月份标签（某月的 1 号落在哪一周就在哪一列标注，百分比定位）。
   - 每周：16 周分 4 列 × 4 行、每列纵向堆叠 4 周，列向铺满宽度（宽条），下方每列标注月份。
   - 每月：12 个月 6×2，26px 色块，块下标注月份。
   - 未来日期与无记录色块不可点击（半透明）。
-- 点击色块：下方四张汇总大字卡（费用 / Token 总数 / 输入输出 / 缓存命中）同步切换为该日 / 周 / 月的数据，上方显示「X 合计 + 取消选择」；选中块带蓝色描边。切换视图/筛选清除选中。
+- 点击色块：下方四张汇总大字卡（费用 / 词元总数 / 输入输出 / 缓存命中）同步切换为该日 / 周 / 月的数据，上方显示「X 合计 + 取消选择」；选中块带蓝色描边。切换视图/筛选清除选中。
 - **筛选组合**：项目 + 模型两个下拉可同时生效（AND 组合），作用于指标卡、三种视图的热力图、区间汇总与点击明细——全部由同一 `filtered` 派生，天然组合。
-- 底部保留区间汇总卡（费用 / Token 总数 / 输入输出 / 缓存命中）与峰谷计费说明。
+- 底部保留区间汇总卡（费用 / 词元总数 / 输入输出 / 缓存命中）与峰谷计费说明。
 
 ## 供应商限额圆环（`QuotaRing`，2026-11-20 复核定稿）
 
 - 一行并排：DeepSeek 余额卡（文字，保持原样）→ opencodex（Claude / ChatGPT / 智谱 / Cursor）→ Copilot。除 DeepSeek 外，每张卡都是「上圆环、下厂商名」，没有标题头；圆环统一 `RING_SIZE = 72`。
-- 智谱已迁到 opencodex 下（2026-11-24），独立的智谱卡已去掉，配额取 opencodex 配额输出里的 `zai` 项（`fiveHourPercent` / `fiveHourResetAt` / `weeklyPercent` / `weeklyResetAt`）；组装逻辑是导出的纯函数 `zaiRingWindows`（组件与测试共用）。宿主侧 `kind=zai` 的直连接口保留，给还没迁移的旧线路用，但面板不再单独展示它。
+- 智谱已迁到 opencodex 下（2026-11-24），独立的智谱卡已去掉，配额取 opencodex 配额输出里的 `zai` 项（`fiveHourPercent` / `fiveHourResetAt` / `weeklyPercent` / `weeklyResetAt`）；组装逻辑是导出的纯函数 `zaiRingWindows`（组件与测试共用）。宿主侧 `providerStatus("zai")` 的直连查询保留，给还没迁移的旧线路用，但面板不再单独展示它。
 - opencodex 卡的四个位置固定都渲染：配额里缺某一家（未登录 / 未配置）时，那一家落「未配置」灰环并把原因写进浮窗，而不是整个消失；opencodex 命令不可用时四环都落「不可用」。
 - 形态：有 5 小时窗口时上半环画 5 小时、下半环画周/月；只有一个窗口时画整环。中心数字恒为下半环（周/月）的已用百分比。智谱缺 5 小时窗口时补 0% 占位（`missing`），始终保持双环。
 - 间隙：上下弧端点取 ±12°，**底轨也分上下两段画**（整圈底轨会把间隙填平），扣掉圆头线帽后 72px 下约有 5px 净间隙。

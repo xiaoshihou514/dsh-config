@@ -7,7 +7,8 @@
 - 侧边栏「新会话」右边的终端图标：在当前会话所在的工作区（没有就用最近的工作区）新建。
 - 工作区标题右键菜单「新建终端会话」。
 - 终端会话在侧边栏行首有终端标记。
-- **和普通会话一样的列表行为**：任一窗格有非回显输出时，宿主向会话列表广播「在跑」（`api-session/status`），行首显示与普通会话相同的转圈动画，停止输出 10 秒后恢复空闲；同时广播最近活动时刻（`api-session/activity`，15 秒节流），参与「最近消息」排序，所属工作区也移到最前（同 `session-activity.ts`）。最近活动时刻存进 `terminal-sessions.json` 的 `activityAt`；浏览器打开页面时（终端数据前两次轮询带 `?announce=1`）宿主把这些状态重播一遍，所以刷新、重启后排序不丢。
+- **和普通会话一样的列表行为**：任一窗格有非回显输出时，宿主向会话列表广播「在跑」（`api-session/status`），行首显示与普通会话相同的转圈动画，停止输出 10 秒后恢复空闲；同时广播最近活动时刻（`api-session/activity`，15 秒节流），参与「最近消息」排序，所属工作区也移到最前（同 `session-activity.ts`）。最近活动时刻存进 `terminal-sessions.json` 的 `activityAt`；浏览器每次订阅终端现状（`dshTerminal.watch`，打开、刷新页面或断线重订时）宿主都把这些状态重播一遍，所以刷新、重启后排序不丢。
+- **有意的例外**：建会话时补的一对空回合、借用会话控制器的 `api-session/status` 与 `api-session/activity` 事件，都不是 DSH 给插件的正规接口。保留它们是因为 DSH 没有别的办法让没有回合的会话进侧边栏，也没有给第三方报告「在跑 / 最近活动」的接口；DSH 以后提供了再换。
 
 ## 快捷键
 
@@ -30,25 +31,41 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/terminal-host.ts` | 宿主插件：建会话、窗格进程（DSH 自带 node-pty + 无界面终端记屏）、WebSocket、状态、布局存取、归档联动 |
+| `src/terminal-host.ts` | 宿主插件：建会话、窗格进程（`ctx.subprocess.spawnTerminal` + 无界面终端记屏）、Remote 服务 `dshTerminal`（`TerminalRemote`）、状态推送、布局存取、归档联动；另有静态脚本路由 `/api/dsh-config/terminal-view.js` |
 | `src/terminal/layout.ts` | 标签与分屏树的纯函数（宿主与浏览器共用，有单测） |
 | `src/terminal/keymap.ts` | kitty `map` 解析、按键规整、多键序列匹配（有单测） |
 | `src/terminal/kitty-config.ts` | kitty 配置读取与解析（有单测） |
 | `src/terminal/proc.ts` | 从 /proc 读前台命令与当前目录（有单测） |
-| `src/terminal/protocol.ts` | 路由、消息、数据形状，忙闲判定 |
-| `src/terminal-view/index.ts` | 浏览器 ESM（xterm + fit / webgl / unicode11 / web-links），由 `/dsh-config/terminal/view.js` 按需提供 |
-| `src/client/terminal/` | 主区域替换（`conversation.hero.frame` 包装层）、标签分屏界面、侧边栏入口与标记、数据轮询 |
+| `src/terminal/protocol.ts` | `dshTerminal` 的消息与数据形状，忙闲判定 |
+| `src/terminal-view/index.ts` | 浏览器 ESM（xterm + fit / webgl / unicode11 / web-links），由 `/api/dsh-config/terminal-view.js` 按需提供；窗格数据经主 bundle 传入的数据通道（`PaneTransport`）收发，自己不连宿主 |
+| `src/client/terminal/` | 主区域替换（`conversation.hero.frame` 包装层）、标签分屏界面、侧边栏入口与标记；`store.ts` 订阅终端现状、读写布局、新建；`transport.ts` 是窗格数据通道（`dshTerminal.attach` 双工流） |
 | `src/office/terminal.ts` | 办公室里终端会话成员的改写 |
+
+## 接口
+
+Remote 服务 `dshTerminal`（只给本机所有者：shell 以本机用户身份运行；架构见 [remote.md](remote.md)）：
+
+| 方法 | 作用 |
+|---|---|
+| `watch()` | 推送流：全部终端会话与各窗格现状（存活、前台命令、目录、最近输出、标题、代理与模型）。先推一份，之后宿主每 4 秒刷新窗格、布局变化、新建或去掉会话时重算，有变化才推。订阅时宿主重播会话列表状态（见上）。取代了原来浏览器每 3 秒的轮询 |
+| `config()` | kitty 快捷键、外观、shell |
+| `layout(sessionId)` / `saveLayout(sessionId, layout)` | 读 / 存标签与分屏布局；保存时不在布局里的窗格结束进程、忘掉目录 |
+| `create(target)` | 新建终端会话，`target` 为 `{ workspaceId }` 或 `{ cwd }`，返回会话 id |
+| `forget(sessionId)` | 维护用：结束全部窗格并去掉终端标记（会话变回普通会话） |
+| `attach(sessionId, paneId, from, cols, rows)` | 窗格双工流。下行：先一帧整屏快照 `snap`，再是输出 `o`、退出 `exit`、启动失败 `err`；上行：输入 `i`、改尺寸 `r`、关闭 `close`。窗格还没有进程时按 `from`（继承目录的窗格，没有为 `null`）拉起 |
+
+错误码：`dshTerminal/not-terminal`（不是终端会话、窗格属于别的会话）、`dshTerminal/bad-layout`。浏览器经 `client/remote.ts` 的 `subscribe` 订阅 `watch`；`attach` 断了 1 秒后重接（被拒为 `not-terminal` 时不再重试），每次接上宿主都先发快照。新建失败时在「新建终端会话」按钮下方弹提示浮层（8 秒后消失），不用浏览器的 `alert`。
 
 ## 机制要点
 
 - **标记**：`$DSH_HOME/dsh-config/terminal-sessions.json` 记录哪些会话是终端会话，以及每个会话的布局、各窗格最近的目录。会话本身是普通 DSH 会话，建好后补一对空回合（`turn/start` + `turn/end`），否则空白会话不进侧边栏，还会被「新建会话」复用。只给目录时先找到（或建）该目录的工作区，会话挂在工作区下。
-- **主区域**：`conversation.hero.frame` 是包住「消息流 + 输入框」的 hoc 槽位。包装层从所在对话区的 `data-conversation-session` 读会话 id，是终端会话就渲染终端，否则原样渲染。
-- **进程与重连**：每个窗格一个伪终端，宿主同时喂给一个 `@xterm/headless` 记住屏幕。浏览器连上先收整屏快照再收增量输出，所以刷新页面、切换会话、窗格在分屏树里挪位置都不打断程序。没有浏览器连着时由无界面终端代答终端查询（光标位置、设备属性），有浏览器时由浏览器回答。进程登记在 `globalThis` 上，插件热重载只换回调不杀进程；DSH 重启会结束所有进程，之后按记录的目录重新拉起 shell。
-- **新窗格的目录**：带 `from=<窗格 id>` 连接时，宿主读那个 shell 的 `/proc/<pid>/cwd`。
-- **忙闲**：输入后 500ms 内的输出视为回显不算；最近 10 秒有输出算在干活（办公室轮询 3 秒，窗口取宽免得闪）。
+- **主区域**：`conversation.hero.frame` 是包住「消息流 + 输入框」的包装型（高阶组件）槽位。包装层从所在对话区的 `data-conversation-session` 读会话 id，是终端会话就渲染终端，否则原样渲染。
+- **进程与重连**：每个窗格一个伪终端，经 DSH 的 `ctx.subprocess.spawnTerminal()` 拉起（进程在 systemd scope 里，结束时连同后台子进程一起收拾，不再从 DSH 安装目录借 node-pty），宿主同时喂给一个 `@xterm/headless` 记住屏幕。浏览器接上（`attach`）先收整屏快照再收增量输出，所以刷新页面、切换会话、窗格在分屏树里挪位置都不打断程序。没有浏览器连着时由无界面终端代答终端查询（光标位置、设备属性），有浏览器时由浏览器回答。窗格句柄登记在 `globalThis` 上，插件热重载只换回调不杀进程（进程归 subprocess 服务所有）；DSH 重启会结束所有进程，之后按记录的目录重新拉起 shell。
+- **输出回调**：输出来自子进程的数据事件，这里抛错会成为未捕获异常、让整个 DSH 退出（之前插件重载时就出过一次）。所以广播活动的那段包了 `try`；插件卸载后、新模块接手前，窗格换成只记屏幕的回调（`detachedHooks`），不碰已失效的上下文。
+- **新窗格的目录**：`attach` 带 `from`（窗格 id）时，宿主读那个 shell 的 `/proc/<pid>/cwd`。
+- **忙闲**：输入后 500ms 内的输出视为回显不算；最近 10 秒有输出算在干活（宿主约 4 秒推一次现状，窗口取宽免得闪）。
 - **归档**：有活着的窗格时，`workspace/session-activity` 报为「后台任务」，归档对话框会列出这些终端；选「停止并归档」时 `workspace/session-stop` 结束它们。
-- **安全**：路由走 DSH 的登录 Cookie；写操作另需 `x-dsh-config: terminal` 请求头；WebSocket 只接受同源 Origin。
+- **安全**：全部操作走 Remote 服务，由 DSH 的连接统一做身份检查；每个方法再经 `ownerOnly` 只放行本机所有者（分享观看者等其他身份一律拒绝）。不再有自注册的 HTTP 接口、请求头校验和 WebSocket；剩下的 `/api/dsh-config/terminal-view.js` 只是静态脚本。
 
 ## 认模型
 

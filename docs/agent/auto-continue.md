@@ -22,11 +22,22 @@
 - 期间会话开始了新的一轮（你自己发了消息等）就作废；到点时会话正在跑也作废。
 - 等待中的会话存在 `$DSH_HOME/dsh-config/auto-continue.json`，DSH 重启后读回、照样到点继续（过点的启动 30 秒后继续）。读存档期间新记下的计划优先。
 
+## 配置
+
+插件行 `dsh-config/auto-continue` 的配置（`Config`）：
+
+| 项 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | `true` | 关掉后不再记新的计划（已记下的照样到点继续，可在提示条上取消） |
+| `graceSeconds` | `60` | 到了重置时刻再等多少秒 |
+| `minWaitMinutes` | `2` | 恢复得比这更快的不算额度用完，交给 DSH 自己的重试 |
+| `message` | 上面那句 | 到点时发给会话的消息 |
+
 ## 界面
 
 等待期间，这个会话输入框上方（`conversation.input.dock`）显示「5 小时限额用完了，将在 今天 22:33（2小时57分后）自动继续」，带「立即继续」「取消」。悬停看原始错误信息。
 
-接口：`GET /dsh-config/auto-continue`；`POST /dsh-config/auto-continue/cancel`、`/now`（`{ sessionId }`，需 `x-dsh-config: auto-continue`）。
+接口：Remote 服务 `dshAutoContinue`（`AutoContinueRemote`，只给本机所有者，见 [remote.md](remote.md)）——`watch()` 推送流，先推一份全部等待中的会话（会话 id → 计划），之后计划有增删就推；`cancel(sessionId)`、`continueNow(sessionId)`，会话不在等待中时返回 `false`。提示条（`src/client/AutoContinueDock.tsx`）经 `subscribe` 订阅，不轮询。
 
 ## 验证
 

@@ -29,8 +29,6 @@ import { fetchOpencodexReport, normalizeOpencodexQuota } from "./usage-api.ts";
 export const name = "dsh-config-auto-continue";
 export const inject = ["sessions", "agents", "sessionController", "typert"];
 
-export const ROUTE = "/dsh-config/auto-continue";
-
 export const Config = z.object({
   /** 额度用完后到点自动继续。 */
   enabled: z.boolean().default(true),
@@ -48,8 +46,6 @@ export interface AutoContinueConfig {
   minWaitMinutes?: number;
   message?: string;
 }
-const HEADER = "x-dsh-config";
-const HEADER_VALUE = "auto-continue";
 /** 到了重置时刻再多等这么久（服务端时钟、配额刷新的余量）。 */
 const GRACE_MS = 60_000;
 /** 恢复得这么快的不算「额度用完」，交给 DSH 自己的重试。 */

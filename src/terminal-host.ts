@@ -59,8 +59,6 @@ import {
 export const name = "dsh-config-terminal";
 export const inject = ["sessions", "sessionController", "workspaceRegistry", "subprocess"];
 
-/* ---------------- 运行时依赖：从 DSH 安装目录借 node-pty 与 ws ---------------- */
-
 /* ---------------- 进程登记（跨热重载保留） ---------------- */
 
 interface Client {
