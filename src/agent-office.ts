@@ -29,6 +29,10 @@ import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typer
 import {
   assembleSnapshot,
   digestSession,
+  finishDigest,
+  foldDigest,
+  initDigest,
+  type DigestState,
   memberFromDigest,
   type LooseEvent,
   type SessionDigest,
@@ -53,6 +57,41 @@ import { ownerOnly } from "./remote/owner.ts";
 
 export const name = "dsh-config-agent-office";
 export const inject = ["sessions", "webServer", "sessionPersistence"];
+
+/** 会话投影：办公室摘要的折叠状态（只在宿主内用，不下发浏览器：状态可达数百 KB，每条事件都推会很费）。 */
+const DIGEST_PROJECTION = "dshConfigOfficeDigest";
+
+interface DigestProjectionState {
+  /** 还要跳过的 fork 继承前缀条数（摘要只看会话自有事件）。 */
+  readonly skip: number;
+  readonly digest: DigestState;
+}
+
+const digestProjectionDefinition = {
+  key: DIGEST_PROJECTION,
+  // 状态是本插件自己写出的纯 JSON；只做最基本的形状检查
+  stateSchema: {
+    parse(value: unknown): DigestProjectionState {
+      const v = value as Partial<DigestProjectionState> | null;
+      if (v === null || typeof v !== "object" || typeof v.skip !== "number" || typeof v.digest !== "object" || v.digest === null) {
+        throw new Error("办公室摘要投影状态无效");
+      }
+      return v as DigestProjectionState;
+    },
+  },
+  init(header: { id: string; origin?: string; parentSession?: string }, inheritedEventCount: number): DigestProjectionState {
+    return {
+      skip: Number(inheritedEventCount) || 0,
+      digest: initDigest(header.id, header.origin === "subagent" ? header.parentSession : undefined),
+    };
+  },
+  apply(state: DigestProjectionState, event: LooseEvent): DigestProjectionState {
+    if (state.skip > 0) return { ...state, skip: state.skip - 1 };
+    const digest = foldDigest(state.digest, event);
+    return digest === state.digest ? state : { ...state, digest };
+  },
+  stateVersion: 1,
+};
 
 const SCENE_ROUTE = "/dsh-config/office/scene.js";
 /** 老板办公室一次最多处理的组长数。 */
@@ -220,6 +259,31 @@ export function apply(ctx: Context): void {
   const persistence = (ctx as unknown as { sessionPersistence: PersistenceLike })
     .sessionPersistence;
   const cache = new Map<string, CachedDigest>();
+  // 办公室摘要的会话投影（DSH 的核心服务；万一没有就退回每次重扫事件）
+  let digestProjection: { stateOf(session: unknown): DigestState | undefined } | undefined;
+  const projections = (ctx as unknown as { get(name: string): unknown }).get("sessionProjections") as
+    | { register(definition: unknown): Promise<{ stateOf(session: unknown): DigestProjectionState; dispose(): unknown }> }
+    | undefined;
+  if (projections !== undefined) {
+    void projections
+      .register(digestProjectionDefinition)
+      .then((handle) => {
+        digestProjection = {
+          stateOf: (session) => {
+            try {
+              return handle.stateOf(session).digest;
+            } catch {
+              return undefined;
+            }
+          },
+        };
+        ctx.effect(() => () => {
+          digestProjection = undefined;
+          void handle.dispose();
+        }, "dsh-config: office digest projection");
+      })
+      .catch((error: unknown) => logger.warn("注册办公室摘要投影失败：%s", String(error)));
+  }
 
   // ---- 手动指定
   let overrides: Record<string, Override> = {};
@@ -252,7 +316,9 @@ export function apply(ctx: Context): void {
       const key = `live:${live.seq}`;
       const hit = cache.get(id);
       if (hit?.key === key) return { ...hit, loaded: true };
-      const digest = digestSession(id, live.ownEvents(), parentId);
+      // 已加载的会话：读会话投影增量折叠好的状态，不再每次重扫全部事件
+      const state = digestProjection?.stateOf(live);
+      const digest = state !== undefined ? finishDigest(state) : digestSession(id, live.ownEvents(), parentId);
       const entry = { key, digest, cwd: live.header.cwd, subagent: live.header.origin === "subagent" };
       cache.set(id, entry);
       return { ...entry, loaded: true };

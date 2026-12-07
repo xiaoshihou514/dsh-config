@@ -219,315 +219,341 @@ interface OpenCall {
   readonly at: number;
 }
 
+type TaskEntry = OfficeTask & { ownerId?: string | undefined };
+type ActivityEntry = OfficeActivity & { failed?: boolean | undefined; callId?: string | undefined };
+
+/** 收到的交流最多留这么多条（投影状态要落盘，不能无限长；计数另记）。 */
+const RECEIVED_LIMIT = 200;
+
 /**
- * 压缩一个会话的自有事件。
+ * 摘要的折叠状态（纯 JSON，可作会话投影的状态落盘）：{@link foldDigest} 逐条事件更新，
+ * {@link finishDigest} 得出 {@link SessionDigest}。
+ */
+export interface DigestState {
+  readonly id: string;
+  readonly parentId?: string | undefined;
+  readonly activity: readonly ActivityEntry[];
+  readonly received: readonly OfficeInteraction[];
+  readonly receivedCount: number;
+  readonly team: Readonly<Record<string, DigestTeamMember>>;
+  readonly tasks: Readonly<Record<string, TaskEntry>>;
+  readonly todos: readonly OfficeTask[];
+  /** 未结束的工具调用（按开始顺序）。 */
+  readonly openCalls: readonly OpenCall[];
+  readonly title?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly model?: string | undefined;
+  readonly effort?: string | undefined;
+  /** 手动换的模型（`model/selection`），下一次请求用上之前优先显示它。 */
+  readonly selected?: { provider: string; model: string; effort?: string | undefined } | undefined;
+  readonly stepOpen: boolean;
+  readonly stepSince: number;
+  readonly turns: number;
+  readonly steps: number;
+  readonly toolCalls: number;
+  readonly sent: number;
+  readonly outputTokens: number;
+  readonly firstAt?: number | undefined;
+  readonly lastActiveAt?: number | undefined;
+  /** 最近一轮开始的时刻（没有为 null）。 */
+  readonly lastTurnStart: number | null;
+  readonly lastTurn?: OfficeTurnEnd | undefined;
+  readonly spawnSeen: boolean;
+}
+
+export function initDigest(id: string, parentId?: string): DigestState {
+  return {
+    id,
+    ...(parentId === undefined ? {} : { parentId }),
+    activity: [],
+    received: [],
+    receivedCount: 0,
+    team: {},
+    tasks: {},
+    todos: [],
+    openCalls: [],
+    stepOpen: false,
+    stepSince: 0,
+    turns: 0,
+    steps: 0,
+    toolCalls: 0,
+    sent: 0,
+    outputTokens: 0,
+    lastTurnStart: null,
+    spawnSeen: false,
+  };
+}
+
+function interactionOf(event: LooseEvent, from: string, to: string, kind: OfficeInteraction["kind"], text: string): OfficeInteraction {
+  return {
+    id: `${to}:${event.seq}`,
+    at: event.time,
+    from,
+    to,
+    kind,
+    preview: oneLine(text, PREVIEW_LENGTH),
+    text: clip(text.trim(), TEXT_LENGTH),
+  };
+}
+
+function withActivity(state: DigestState, entry: ActivityEntry): readonly ActivityEntry[] {
+  const next = [...state.activity, entry];
+  return next.length > ACTIVITY_LIMIT ? next.slice(next.length - ACTIVITY_LIMIT) : next;
+}
+
+function withReceived(state: DigestState, item: OfficeInteraction): Pick<DigestState, "received" | "receivedCount"> {
+  const next = [...state.received, item];
+  return { received: next.length > RECEIVED_LIMIT ? next.slice(next.length - RECEIVED_LIMIT) : next, receivedCount: state.receivedCount + 1 };
+}
+
+/** 事件类型白名单：其余事件原样返回同一状态（投影据此跳过下游计算）。 */
+const DIGEST_EVENTS = new Set([
+  "session/title",
+  "subagent/descriptor",
+  "model/selection",
+  "request/header",
+  "turn/start",
+  "turn/end",
+  "step/start",
+  "step/end",
+  "assistant/message",
+  "tool/call",
+  "tool/result",
+  "user/message",
+  "team/member",
+  "team/task",
+  "todo/write",
+]);
+
+/** 折叠一条事件（纯函数；与摘要无关的事件返回同一引用）。 */
+export function foldDigest(state: DigestState, event: LooseEvent): DigestState {
+  // 第一条事件（不论类型）记作首次出现的时刻，与一次性推导一致
+  if (!DIGEST_EVENTS.has(event.type)) return state.firstAt === undefined ? { ...state, firstAt: event.time } : state;
+  const data = dict(event.data);
+  const base: DigestState = state.firstAt === undefined ? { ...state, firstAt: event.time } : state;
+  switch (event.type) {
+    case "session/title":
+      return { ...base, title: str(data.title) ?? base.title };
+    case "subagent/descriptor":
+      return {
+        ...base,
+        provider: str(data.agentProvider) ?? base.provider,
+        model: str(data.agentModel) ?? base.model,
+        effort: str(data.agentReasoningEffort) ?? base.effort,
+      };
+    case "model/selection": {
+      const p = str(data.provider);
+      const m = str(data.model);
+      if (p === undefined || m === undefined) return base;
+      return { ...base, selected: { provider: p, model: m, effort: str(data.reasoningEffort) } };
+    }
+    case "request/header": {
+      const config = dict(dict(data.header).config);
+      const provider = str(config.provider) || base.provider;
+      const model = str(config.model) || base.model;
+      const selected = base.selected !== undefined && base.selected.provider === provider && base.selected.model === model ? undefined : base.selected;
+      return { ...base, provider, model, effort: str(config.reasoningEffort), selected };
+    }
+    case "turn/start":
+      return { ...base, turns: base.turns + 1, lastActiveAt: event.time, lastTurnStart: event.time };
+    case "turn/end": {
+      const reason = str(dict(data.reason).kind);
+      const ok = reason === "completed" || reason === undefined;
+      return {
+        ...base,
+        stepOpen: false,
+        openCalls: [],
+        lastTurn: { at: event.time, ok, ...(ok ? {} : { reason }) },
+        activity: withActivity(base, { at: event.time, kind: ok ? "turn" : "error", label: ok ? "本轮完成" : `本轮结束：${reason}` }),
+      };
+    }
+    case "step/start":
+      return { ...base, steps: base.steps + 1, stepOpen: true, stepSince: event.time, lastActiveAt: event.time };
+    case "step/end":
+      return base.stepOpen ? { ...base, stepOpen: false } : base;
+    case "assistant/message": {
+      const message = dict(data.message);
+      const source = dict(message.source);
+      const usage = dict(data.usage);
+      const next: DigestState = {
+        ...base,
+        lastActiveAt: event.time,
+        provider: str(source.provider) || base.provider,
+        model: str(source.model) || base.model,
+        outputTokens: base.outputTokens + (typeof usage.outputTokens === "number" ? usage.outputTokens : 0),
+      };
+      const text = textOf(message.content).trim();
+      if (text.length > 0) {
+        return { ...next, activity: withActivity(next, { at: event.time, kind: "say", label: oneLine(text, PREVIEW_LENGTH), detail: clip(text, DETAIL_LENGTH) }) };
+      }
+      const thought = reasoningOf(message.content);
+      if (thought.length === 0) return next;
+      return { ...next, activity: withActivity(next, { at: event.time, kind: "think", label: oneLine(thought, PREVIEW_LENGTH), detail: clip(thought, DETAIL_LENGTH) }) };
+    }
+    case "tool/call": {
+      const name = str(data.name) ?? "tool";
+      const callId = str(data.callId) ?? `${event.seq}`;
+      const { category, label } = describeTool(name, data.arguments);
+      return {
+        ...base,
+        lastActiveAt: event.time,
+        toolCalls: base.toolCalls + 1,
+        sent: base.sent + (name === "send_message" ? 1 : 0),
+        openCalls: [...base.openCalls.filter((c) => c.callId !== callId), { callId, name, category, label, at: event.time }],
+        activity: withActivity(base, { at: event.time, kind: "tool", category, tool: name, label, callId }),
+      };
+    }
+    case "tool/result": {
+      const message = dict(data.message);
+      const callId = str(message.toolCallId) ?? str(dict(message.source).callId);
+      if (callId === undefined) return base;
+      const failed = message.isError === true;
+      return {
+        ...base,
+        openCalls: base.openCalls.filter((c) => c.callId !== callId),
+        activity: base.activity.map((entry) => {
+          if (entry.callId !== callId) return entry;
+          const { callId: _done, ...rest } = entry;
+          return failed ? { ...rest, failed: true } : rest;
+        }),
+      };
+    }
+    case "user/message": {
+      const source = dict(data.source);
+      const kind = str(source.kind);
+      const text = textOf(data.content);
+      if (kind === "agent-message") {
+        const sender = str(source.senderSessionId) ?? "";
+        const body = text.replace(/^Team message from [^:\n]+:\s*/, "");
+        return {
+          ...base,
+          ...withReceived(base, interactionOf(event, sender, base.id, "message", body)),
+          activity: withActivity(base, { at: event.time, kind: "receive", label: oneLine(body, PREVIEW_LENGTH), detail: clip(body, DETAIL_LENGTH) }),
+        };
+      }
+      if (kind === "subagent-settled") {
+        const sender = str(source.senderSessionId) ?? "";
+        const body = text.replace(/^Background subagent \S+ finished[^\n]*\n?/, "").replace(/^Its closing message:\s*/, "");
+        return { ...base, ...withReceived(base, interactionOf(event, sender, base.id, "report", body)) };
+      }
+      if (kind === "user") {
+        // 子会话的首条用户消息是 Lead 的招募指令；Lead 收到的是你的指令。
+        if (base.parentId !== undefined) {
+          if (base.spawnSeen) return base;
+          return { ...base, spawnSeen: true, ...withReceived(base, interactionOf(event, base.parentId, base.id, "spawn", text)) };
+        }
+        return {
+          ...base,
+          ...withReceived(base, interactionOf(event, USER_ID, base.id, "instruction", text)),
+          activity: withActivity(base, { at: event.time, kind: "receive", label: oneLine(text, PREVIEW_LENGTH), detail: clip(text, DETAIL_LENGTH) }),
+        };
+      }
+      return base;
+    }
+    case "team/member": {
+      const member = dict(data.member);
+      const memberId = str(member.id);
+      const name = str(member.name);
+      const phase = str(member.phase);
+      if (memberId === undefined || name === undefined) return base;
+      const prior = base.team[memberId];
+      const entry: DigestTeamMember = {
+        id: memberId,
+        name,
+        ...(str(member.description) === undefined ? {} : { description: str(member.description) }),
+        phase: phase === "active" || phase === "failed" ? phase : "provisioning",
+        ...(str(member.error) === undefined ? {} : { error: str(member.error) }),
+        at: event.time,
+        joinedAt: prior?.joinedAt ?? event.time,
+      };
+      // 先删再加：名册顺序按最后一次快照（与之前用 Map 时一致：已存在的保留原位）
+      return { ...base, team: { ...base.team, [memberId]: entry } };
+    }
+    case "team/task": {
+      const task = dict(data.task);
+      const taskId = str(task.id);
+      const status = str(task.status);
+      if (taskId === undefined) return base;
+      if (status === "deleted") {
+        if (base.tasks[taskId] === undefined) return base;
+        const { [taskId]: _removed, ...rest } = base.tasks;
+        return { ...base, tasks: rest };
+      }
+      const ownerId = str(task.ownerId);
+      const entry: TaskEntry = {
+        id: taskId,
+        subject: str(task.subject) ?? taskId,
+        status: status === "in_progress" || status === "completed" ? status : "pending",
+        ...(ownerId === undefined ? {} : { ownerId }),
+      };
+      return { ...base, tasks: { ...base.tasks, [taskId]: entry } };
+    }
+    case "todo/write": {
+      const list = Array.isArray(data.todos) ? data.todos : [];
+      const todos = list.map((raw, index): OfficeTask => {
+        const todo = dict(raw);
+        const status = str(todo.status);
+        return {
+          id: `todo-${index + 1}`,
+          subject: str(todo.content) ?? "",
+          status: status === "in_progress" || status === "completed" ? status : "pending",
+        };
+      });
+      return { ...base, todos };
+    }
+    default:
+      return state;
+  }
+}
+
+/** 折叠状态 → 摘要。 */
+export function finishDigest(state: DigestState): SessionDigest {
+  let current: OfficeCurrent | undefined;
+  if (state.stepOpen) {
+    const pending = state.openCalls.at(-1);
+    current =
+      pending !== undefined
+        ? { kind: pending.category === "wait" ? "waiting" : "tool", category: pending.category, tool: pending.name, label: pending.label, since: pending.at }
+        : { kind: "thinking", label: "思考中…", since: state.stepSince };
+  }
+  const lastTurnStart = state.lastTurnStart ?? -Infinity;
+  return {
+    id: state.id,
+    title: state.title,
+    provider: state.selected?.provider ?? state.provider,
+    model: state.selected?.model ?? state.model,
+    reasoningEffort: state.selected !== undefined ? state.selected.effort : state.effort,
+    open: state.stepOpen,
+    current,
+    activity: state.activity.map(({ callId: _c, ...entry }) => entry),
+    stats: {
+      turns: state.turns,
+      steps: state.steps,
+      toolCalls: state.toolCalls,
+      sent: state.sent,
+      received: state.receivedCount,
+      outputTokens: state.outputTokens,
+    },
+    firstAt: state.firstAt,
+    lastActiveAt: state.lastActiveAt,
+    lastTurn: state.lastTurn !== undefined && state.lastTurn.at >= lastTurnStart ? state.lastTurn : undefined,
+    received: state.received,
+    team: Object.values(state.team),
+    tasks: Object.values(state.tasks),
+    todos: state.todos,
+  };
+}
+
+/**
+ * 压缩一个会话的自有事件（一次性折叠；宿主用会话投影增量折叠，见 agent-office.ts）。
  * @param id - 会话 id。
  * @param events - 会话自有事件（fork 继承的前缀须已剔除）。
  * @param parentId - 子会话的父会话（Lead）id；首条无来源的用户消息视作 Lead 的招募指令。
  */
-export function digestSession(
-  id: string,
-  events: readonly LooseEvent[],
-  parentId?: string,
-): SessionDigest {
-  const activity: (OfficeActivity & { failed?: boolean | undefined })[] = [];
-  const callEntries = new Map<string, { failed?: boolean | undefined }>();
-  const received: OfficeInteraction[] = [];
-  const team = new Map<string, DigestTeamMember>();
-  const tasks = new Map<string, OfficeTask & { ownerId?: string | undefined }>();
-  let todos: OfficeTask[] = [];
-  const openCalls = new Map<string, OpenCall>();
-  let title: string | undefined;
-  let provider: string | undefined;
-  let model: string | undefined;
-  let effort: string | undefined;
-  /** 手动换的模型（`model/selection`），下一次请求用上之前优先显示它。 */
-  let selected: { provider: string; model: string; effort?: string | undefined } | undefined;
-  let stepOpen = false;
-  let stepSince = 0;
-  let turns = 0;
-  let steps = 0;
-  let toolCalls = 0;
-  let sent = 0;
-  let outputTokens = 0;
-  let firstAt: number | undefined;
-  let lastActiveAt: number | undefined;
-  let lastTurnStart = -Infinity;
-  let lastTurn: OfficeTurnEnd | undefined;
-  let spawnSeen = false;
-
-  const push = (entry: OfficeActivity) => {
-    activity.push(entry);
-    if (activity.length > ACTIVITY_LIMIT * 2) activity.splice(0, activity.length - ACTIVITY_LIMIT);
-  };
-
-  for (const event of events) {
-    const data = dict(event.data);
-    firstAt ??= event.time;
-    switch (event.type) {
-      case "session/title": {
-        title = str(data.title) ?? title;
-        break;
-      }
-      case "subagent/descriptor": {
-        provider = str(data.agentProvider) ?? provider;
-        model = str(data.agentModel) ?? model;
-        effort = str(data.agentReasoningEffort) ?? effort;
-        break;
-      }
-      case "model/selection": {
-        const p = str(data.provider);
-        const m = str(data.model);
-        if (p !== undefined && m !== undefined) selected = { provider: p, model: m, effort: str(data.reasoningEffort) };
-        break;
-      }
-      case "request/header": {
-        const config = dict(dict(data.header).config);
-        provider = str(config.provider) || provider;
-        model = str(config.model) || model;
-        effort = str(config.reasoningEffort);
-        if (selected !== undefined && selected.provider === provider && selected.model === model) selected = undefined;
-        break;
-      }
-      case "turn/start": {
-        turns += 1;
-        lastActiveAt = event.time;
-        lastTurnStart = event.time;
-        break;
-      }
-      case "turn/end": {
-        stepOpen = false;
-        openCalls.clear();
-        const reason = str(dict(data.reason).kind);
-        const ok = reason === "completed" || reason === undefined;
-        lastTurn = { at: event.time, ok, ...(ok ? {} : { reason }) };
-        push({
-          at: event.time,
-          kind: reason === "completed" || reason === undefined ? "turn" : "error",
-          label: reason === "completed" || reason === undefined ? "本轮完成" : `本轮结束：${reason}`,
-        });
-        break;
-      }
-      case "step/start": {
-        steps += 1;
-        stepOpen = true;
-        stepSince = event.time;
-        lastActiveAt = event.time;
-        break;
-      }
-      case "step/end": {
-        stepOpen = false;
-        break;
-      }
-      case "assistant/message": {
-        lastActiveAt = event.time;
-        const message = dict(data.message);
-        const source = dict(message.source);
-        provider = str(source.provider) || provider;
-        model = str(source.model) || model;
-        const usage = dict(data.usage);
-        if (typeof usage.outputTokens === "number") outputTokens += usage.outputTokens;
-        const text = textOf(message.content).trim();
-        if (text.length > 0) {
-          push({
-            at: event.time,
-            kind: "say",
-            label: oneLine(text, PREVIEW_LENGTH),
-            detail: clip(text, DETAIL_LENGTH),
-          });
-        } else {
-          const thought = reasoningOf(message.content);
-          if (thought.length > 0)
-            push({
-              at: event.time,
-              kind: "think",
-              label: oneLine(thought, PREVIEW_LENGTH),
-              detail: clip(thought, DETAIL_LENGTH),
-            });
-        }
-        break;
-      }
-      case "tool/call": {
-        lastActiveAt = event.time;
-        toolCalls += 1;
-        const name = str(data.name) ?? "tool";
-        const callId = str(data.callId) ?? `${event.seq}`;
-        const { category, label } = describeTool(name, data.arguments);
-        if (name === "send_message") sent += 1;
-        openCalls.set(callId, { callId, name, category, label, at: event.time });
-        const entry: OfficeActivity & { failed?: boolean | undefined } = {
-          at: event.time,
-          kind: "tool",
-          category,
-          tool: name,
-          label,
-        };
-        callEntries.set(callId, entry);
-        push(entry);
-        break;
-      }
-      case "tool/result": {
-        const message = dict(data.message);
-        const callId = str(message.toolCallId) ?? str(dict(message.source).callId);
-        if (callId !== undefined) {
-          openCalls.delete(callId);
-          const entry = callEntries.get(callId);
-          if (entry !== undefined && message.isError === true) entry.failed = true;
-          callEntries.delete(callId);
-        }
-        break;
-      }
-      case "user/message": {
-        const source = dict(data.source);
-        const kind = str(source.kind);
-        const text = textOf(data.content);
-        if (kind === "agent-message") {
-          const sender = str(source.senderSessionId) ?? "";
-          const body = text.replace(/^Team message from [^:\n]+:\s*/, "");
-          received.push(interaction(event, sender, id, "message", body));
-          push({
-            at: event.time,
-            kind: "receive",
-            label: oneLine(body, PREVIEW_LENGTH),
-            detail: clip(body, DETAIL_LENGTH),
-          });
-        } else if (kind === "subagent-settled") {
-          const sender = str(source.senderSessionId) ?? "";
-          const body = text
-            .replace(/^Background subagent \S+ finished[^\n]*\n?/, "")
-            .replace(/^Its closing message:\s*/, "");
-          received.push(interaction(event, sender, id, "report", body));
-        } else if (kind === "user") {
-          // 子会话的首条用户消息是 Lead 的招募指令；Lead 收到的是你的指令。
-          if (parentId !== undefined && !spawnSeen) {
-            spawnSeen = true;
-            received.push(interaction(event, parentId, id, "spawn", text));
-          } else if (parentId === undefined) {
-            received.push(interaction(event, USER_ID, id, "instruction", text));
-            push({
-              at: event.time,
-              kind: "receive",
-              label: oneLine(text, PREVIEW_LENGTH),
-              detail: clip(text, DETAIL_LENGTH),
-            });
-          }
-        }
-        break;
-      }
-      case "team/member": {
-        const member = dict(data.member);
-        const memberId = str(member.id);
-        const name = str(member.name);
-        const phase = str(member.phase);
-        if (memberId === undefined || name === undefined) break;
-        const prior = team.get(memberId);
-        team.set(memberId, {
-          id: memberId,
-          name,
-          description: str(member.description),
-          phase: phase === "active" || phase === "failed" ? phase : "provisioning",
-          error: str(member.error),
-          at: event.time,
-          joinedAt: prior?.joinedAt ?? event.time,
-        });
-        break;
-      }
-      case "team/task": {
-        const task = dict(data.task);
-        const taskId = str(task.id);
-        const status = str(task.status);
-        if (taskId === undefined) break;
-        if (status === "deleted") {
-          tasks.delete(taskId);
-          break;
-        }
-        tasks.set(taskId, {
-          id: taskId,
-          subject: str(task.subject) ?? taskId,
-          status: status === "in_progress" || status === "completed" ? status : "pending",
-          ownerId: str(task.ownerId),
-        });
-        break;
-      }
-      case "todo/write": {
-        const list = Array.isArray(data.todos) ? data.todos : [];
-        todos = list.map((raw, index) => {
-          const todo = dict(raw);
-          const status = str(todo.status);
-          return {
-            id: `todo-${index + 1}`,
-            subject: str(todo.content) ?? "",
-            status: status === "in_progress" || status === "completed" ? status : "pending",
-          };
-        });
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  const trimmed = activity.slice(-ACTIVITY_LIMIT);
-
-  let current: OfficeCurrent | undefined;
-  if (stepOpen) {
-    const pending = [...openCalls.values()].at(-1);
-    if (pending !== undefined) {
-      current = {
-        kind: pending.category === "wait" ? "waiting" : "tool",
-        category: pending.category,
-        tool: pending.name,
-        label: pending.label,
-        since: pending.at,
-      };
-    } else {
-      current = { kind: "thinking", label: "思考中…", since: stepSince };
-    }
-  }
-
-  return {
-    id,
-    title,
-    provider: selected?.provider ?? provider,
-    model: selected?.model ?? model,
-    reasoningEffort: selected !== undefined ? selected.effort : effort,
-    open: stepOpen,
-    current,
-    activity: trimmed,
-    stats: {
-      turns,
-      steps,
-      toolCalls,
-      sent,
-      received: received.length,
-      outputTokens,
-    },
-    firstAt,
-    lastActiveAt,
-    lastTurn: lastTurn !== undefined && lastTurn.at >= lastTurnStart ? lastTurn : undefined,
-    received,
-    team: [...team.values()],
-    tasks: [...tasks.values()],
-    todos,
-  };
-
-  function interaction(
-    event: LooseEvent,
-    from: string,
-    to: string,
-    kind: OfficeInteraction["kind"],
-    text: string,
-  ): OfficeInteraction {
-    return {
-      id: `${to}:${event.seq}`,
-      at: event.time,
-      from,
-      to,
-      kind,
-      preview: oneLine(text, PREVIEW_LENGTH),
-      text: clip(text.trim(), TEXT_LENGTH),
-    };
-  }
+export function digestSession(id: string, events: readonly LooseEvent[], parentId?: string): SessionDigest {
+  let state = initDigest(id, parentId);
+  for (const event of events) state = foldDigest(state, event);
+  return finishDigest(state);
 }
 
 /** 运行时补充：会话是否已加载在内存（未加载的成员不可能在跑）。 */
