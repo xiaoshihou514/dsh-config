@@ -5,30 +5,23 @@
  *
  * - 候选（浏览器端，零扫描）：组建过团队的会话（/office/teams）与会话列表里有子会话的顶层会话，
  *   只留 24 小时内组长或任一组员有活动（或正在运行）的；最近活跃的在前，最多 {@link BOSS_CAP} 个。
- * - 事实：`GET /dsh-config/office/leads?ids=…` 只为候选读组长与组员摘要（宿主按存储版本缓存），带 ETag；
+ * - 事实：Remote `dshOffice.leads(ids, known)` 只为候选读组长与组员摘要（宿主按存储版本缓存），带 etag；
  *   在老板办公室里每 5 秒轮询，其他时候每 15 秒（只为 HUD 角标）。
  * - 判定（`office/boss.ts`）：是否在跑以浏览器会话状态为准，宿主推导兜底。
  */
 
 import { useEffect, useMemo, useState } from "react";
 import { bossStateOf, type BossState } from "../../office/boss.ts";
-import type { OfficeMember, OfficeSnapshot, OfficeWorking, Vendor } from "../../office/types.ts";
+import type { LeadFacts } from "../../office/remote-types.ts";
+import type { OfficeMember, OfficeSnapshot, OfficeWorking } from "../../office/types.ts";
+import { officeApi } from "./api.ts";
 import type { Crew, SoloProject } from "./projects.ts";
 import { SOLO_WINDOW_MS, rootOf, type SessionListLike } from "./shared.ts";
 
 export const BOSS_CAP = 24;
 
-/** 宿主 /office/leads 的一项。 */
-export interface LeadFacts {
-  readonly member: OfficeMember;
-  readonly leadWaiting: boolean;
-  readonly memberIds: readonly string[];
-  readonly membersRunning: boolean;
-  /** 自己没在跑、但子代理在跑的单位（组长与组员，宿主按内存里的会话判定）。 */
-  readonly delegatingIds?: readonly string[] | undefined;
-  /** 组员 → 厂商（已读到摘要的）。 */
-  readonly memberVendors?: Readonly<Record<string, Vendor>> | undefined;
-}
+/** 宿主 `dshOffice.leads` 的一项。 */
+export type { LeadFacts };
 
 function ms(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 0;
@@ -84,23 +77,19 @@ export function useLeadFacts(ids: readonly string[], active: boolean): { leads: 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const response = await fetch(`/dsh-config/office/leads?ids=${encodeURIComponent(idKey)}`, {
-          headers: { "x-dsh-config": "agent-office", ...(etag ? { "if-none-match": etag } : {}) },
-          cache: "no-store",
-        });
-        if (response.status === 200) {
-          etag = response.headers.get("etag") ?? "";
-          const body = (await response.json()) as { leads?: LeadFacts[] };
+        const result = await officeApi().leads(idKey.split(","), etag || null);
+        if (!result.ok) {
+          if (!stopped) setError(result.error.message);
+        } else if (!result.value.notModified) {
+          etag = result.value.etag;
+          const fresh = result.value.leads;
           if (!stopped) {
-            setLeads(body.leads ?? []);
+            setLeads([...fresh]);
             setError(null);
           }
-        } else if (response.status !== 304) {
-          const body = (await response.json().catch(() => ({}))) as { error?: string };
-          if (!stopped) setError(body.error ?? `HTTP ${response.status}`);
         }
       } catch (reason) {
-        if (!stopped) setError(String(reason));
+        if (!stopped) setError(reason instanceof Error ? reason.message : String(reason));
       }
       const wait = (active ? 5000 : 15000) * (document.hidden ? 3 : 1);
       if (!stopped) timer = setTimeout(poll, wait);

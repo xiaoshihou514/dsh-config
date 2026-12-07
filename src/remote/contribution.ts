@@ -61,6 +61,7 @@ export const contribution: TypertRemoteContribution = {
     method(NS.terminal, "layout", ["sessionId"]),
     method(NS.terminal, "saveLayout", ["sessionId", "layout"]),
     method(NS.terminal, "create", ["target"]),
+    method(NS.terminal, "forget", ["sessionId"]),
     method(NS.terminal, "attach", ["sessionId", "paneId", "from", "cols", "rows"], { stream: true, uplink: "dshTerminal.input" }),
 
     method(NS.usage, "watch", [], { stream: true }),

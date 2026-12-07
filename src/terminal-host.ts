@@ -4,39 +4,40 @@
  * 侧边栏里的一个会话可以是「终端会话」：中间不显示原生对话，而是 kitty 式的多标签、
  * 分屏终端（浏览器半侧见 `client/terminal/`）。本模块负责：
  *
- * - 建会话：经会话控制器新建一个普通 DSH 会话，补一对空回合让它进侧边栏（空白会话
- *   不进列表，也会被「新建会话」复用），改标题，并记进
+ * - 建会话：经会话控制器新建一个普通 DSH 会话，记一对空回合让它进侧边栏（DSH 只把有过回合的
+ *   会话放进列表，没有别的正规办法），改标题，并记进
  *   `$DSH_HOME/dsh-config/terminal-sessions.json`（这份文件就是「哪些会话是终端」的标记）。
- * - 列表：终端有输出时向会话列表广播「在跑」（与普通会话同样的动画）与最近活动时刻（参与按最近
- *   消息排序，存进 `activityAt`，浏览器打开时重播）。
- * - 窗格进程：每个窗格一个伪终端（DSH 自带的 node-pty），默认 kitty 配置里的 shell，
- *   其次 fish，再次 bash。宿主为每个窗格维护一个无界面终端（@xterm/headless）记住屏幕，
- *   浏览器重连时先收一帧快照再接着收输出，所以刷新页面、切换会话都不打断程序。
- *   进程登记在 globalThis 上，插件热重载时不杀进程，只换回调。
+ * - 列表：终端有输出时向会话列表广播「在跑」与最近活动时刻（与普通会话同样的动画与排序；
+ *   DSH 没有给第三方报告活动的接口，这里借用会话控制器的两个事件，浏览器打开时重播）。
+ * - 窗格进程：每个窗格一个伪终端，经 DSH 的 `ctx.subprocess.spawnTerminal()` 拉起（在 systemd
+ *   scope 里，结束时连同后台子进程一起收拾），默认 kitty 配置里的 shell，其次 fish，再次 bash。
+ *   宿主为每个窗格维护一个无界面终端（@xterm/headless）记住屏幕，浏览器重连时先收一帧快照再接着
+ *   收输出，所以刷新页面、切换会话都不打断程序。窗格句柄登记在 globalThis 上，插件热重载时不杀
+ *   进程，只换回调（进程归 subprocess 服务所有，与本插件的生命周期无关）。
  * - 状态：从 /proc 读每个窗格的前台命令与当前目录（办公室用它决定人设与忙闲）。
  * - 布局：标签与分屏由浏览器决定，存在宿主（同一文件），多个页面打开同一会话时以最后
  *   写入为准。窗格退出时宿主也从布局里摘掉它。
  *
- * 路由（读要求登录 Cookie；写另需 `x-dsh-config: terminal`）：
- * - `GET  /dsh-config/terminal/sessions`：终端会话与各窗格现状；
- * - `GET  /dsh-config/terminal/config`：kitty 快捷键、外观、shell；
- * - `GET|PUT /dsh-config/terminal/layout?session=`：布局；
- * - `POST /dsh-config/terminal/create`：`{ workspaceId? , cwd? }` → `{ sessionId }`；
- * - `POST /dsh-config/terminal/forget`：`{ sessionId }`，结束窗格并去掉终端标记（维护用）；
- * - `GET  /dsh-config/terminal/view.js`：按需加载的 xterm 视图（浏览器 ESM）；
- * - `WS   /dsh-config/terminal/ws?session=&pane=&from=&cols=&rows=`：窗格数据流，见 protocol.ts。
+ * 浏览器经 Remote 服务 `dshTerminal` 调用：watch（终端会话与窗格现状推送流）、config、layout、
+ * saveLayout、create、forget、attach（窗格双工流：下行快照与输出，上行输入、改尺寸、关闭）。
+ * 按需加载的 xterm 视图脚本仍由静态路由 `/dsh-config/terminal/view.js` 提供。
  */
 
-import { constants as fsConstants, realpathSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Duplex } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type { Context } from "@deepseek-ai/cordis";
 import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
+import type { SubprocessRuntime, SubprocessTerminalHandle } from "@deepseek-ai/dsh-subprocess";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { Changes } from "./remote/changes.ts";
+import { NS } from "./remote/contribution.ts";
+import { ownerOnly } from "./remote/owner.ts";
+import { PushQueue } from "./remote/queue.ts";
+import { plain } from "./remote/json.ts";
 import { Terminal as HeadlessTerminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { allPaneIds, ID_PATTERN, normalizeLayout, removePane, type TerminalLayout } from "./terminal/layout.ts";
@@ -46,91 +47,24 @@ import { processStartMs, readPaneProcess, type PaneProcess } from "./terminal/pr
 import { argvSessionId, discoverSessionId, keptArgs, RESUMABLE_AGENTS, resumeCommand, sessionExists, sessionModel, type AgentSession, type ResumableAgent } from "./terminal/agent-session.ts";
 import { detectAgentModel, KNOWN_AGENTS, MODEL_AWARE_AGENTS } from "./terminal/agent-model.ts";
 import {
-  TERMINAL_HEADER,
-  TERMINAL_HEADER_VALUE,
   TERMINAL_ROUTE,
   type ClientMessage,
   type PaneInfo,
   type ServerMessage,
   type TerminalConfigResponse,
+  type TerminalLayoutResponse,
   type TerminalSessionInfo,
 } from "./terminal/protocol.ts";
 
 export const name = "dsh-config-terminal";
-export const inject = ["webServer", "sessions", "sessionController", "workspaceRegistry"];
+export const inject = ["webServer", "sessions", "sessionController", "workspaceRegistry", "subprocess"];
 
 /* ---------------- 运行时依赖：从 DSH 安装目录借 node-pty 与 ws ---------------- */
-
-interface IDisposable {
-  dispose(): void;
-}
-interface IPty {
-  readonly pid: number;
-  onData(listener: (data: string) => void): IDisposable;
-  onExit(listener: (event: { exitCode: number; signal?: number }) => void): IDisposable;
-  write(data: string): void;
-  resize(cols: number, rows: number): void;
-  kill(signal?: string): void;
-}
-interface NodePty {
-  spawn(
-    file: string,
-    args: string[],
-    options: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> },
-  ): IPty;
-}
-interface WebSocketLike {
-  readonly readyState: number;
-  readonly bufferedAmount: number;
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-  on(event: "message", listener: (data: Buffer | string) => void): void;
-  on(event: "close", listener: () => void): void;
-  on(event: "error", listener: (error: Error) => void): void;
-}
-interface WebSocketServerLike {
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, cb: (ws: WebSocketLike) => void): void;
-  close(): void;
-}
-interface WsModule {
-  WebSocketServer: new (options: { noServer: true; maxPayload?: number }) => WebSocketServerLike;
-}
-
-/**
- * 插件经 link: 安装，Node 从插件真实路径向上找不到 DSH 的依赖；改从 DSH 安装目录解析。
- * 候选锚点：`$DSH_INSTALL_DIR`、CLI 入口脚本、主模块。
- */
-function dshRequire(): NodeJS.Require {
-  const real = (path: string | undefined): string | undefined => {
-    if (path === undefined || path === "") return undefined;
-    try {
-      return realpathSync(path);
-    } catch {
-      return undefined;
-    }
-  };
-  // CLI 入口通常是 npm bin 目录里的符号链接，要先解析到安装目录里的真实文件
-  const anchors = [
-    process.env["DSH_INSTALL_DIR"] ? join(process.env["DSH_INSTALL_DIR"], "package.json") : undefined,
-    real(process.argv[1]),
-  ].filter((a): a is string => a !== undefined && a !== "");
-  let lastError: unknown;
-  for (const anchor of anchors) {
-    try {
-      const req = createRequire(anchor);
-      req.resolve("node-pty");
-      return req;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw new Error(`找不到 DSH 自带的 node-pty：${String(lastError)}`);
-}
 
 /* ---------------- 进程登记（跨热重载保留） ---------------- */
 
 interface Client {
-  readonly ws: WebSocketLike;
+  readonly queue: PushQueue<ServerMessage>;
   /** 快照发出前到达的输出先攒着。 */
   pending: ServerMessage[] | null;
 }
@@ -144,7 +78,8 @@ interface PaneRecord {
   readonly id: string;
   readonly sessionId: string;
   readonly shellName: string;
-  readonly pty: IPty;
+  /** subprocess 服务给的伪终端句柄（进程归该服务所有）。 */
+  readonly term: SubprocessTerminalHandle;
   readonly headless: HeadlessTerminal;
   readonly serialize: SerializeAddon;
   readonly clients: Set<Client>;
@@ -170,12 +105,25 @@ interface Registry {
   unloading: boolean;
 }
 
-const REGISTRY_KEY = Symbol.for("dsh-config.terminal.registry.v1");
+const REGISTRY_KEY = Symbol.for("dsh-config.terminal.registry.v2");
 
 function registry(): Registry {
   const holder = globalThis as unknown as Record<symbol, Registry | undefined>;
   holder[REGISTRY_KEY] ??= { panes: new Map(), unloading: false };
   return holder[REGISTRY_KEY]!;
+}
+
+/** 插件卸载后到新模块接手前用的回调：只记屏幕、记退出，不碰任何服务。 */
+function detachedHooks(pane: PaneRecord): PaneHooks {
+  return {
+    data(data) {
+      pane.headless.write(data);
+    },
+    exit() {
+      pane.exited = true;
+      registry().panes.delete(pane.id);
+    },
+  };
 }
 
 /* ---------------- 持久化：哪些会话是终端、布局、窗格目录 ---------------- */
@@ -280,36 +228,6 @@ async function isDirectory(path: string | null | undefined): Promise<boolean> {
   }
 }
 
-/* ---------------- HTTP 小工具 ---------------- */
-
-function respondJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  response.end(JSON.stringify(body));
-}
-
-async function readJson(request: IncomingMessage, limit = 256 * 1024): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
-    size += buffer.length;
-    if (size > limit) throw new Error("请求体过大");
-    chunks.push(buffer);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
-}
-
-/** 浏览器发起的跨站 WebSocket 会带别人的 Origin：只接受与 Host 同源的。 */
-function sameOrigin(request: IncomingMessage): boolean {
-  const origin = request.headers.origin;
-  if (origin === undefined) return true;
-  try {
-    return new URL(origin).host === request.headers.host;
-  } catch {
-    return false;
-  }
-}
-
 /** 无界面终端当前屏幕及其上方 60 行的文字（认模型用）。 */
 function screenLines(term: HeadlessTerminal): string[] {
   const buffer = term.buffer.active;
@@ -343,24 +261,112 @@ interface LiveSession {
   append(type: string, data: unknown): unknown;
 }
 
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    [NS.terminal]: TerminalRemote;
+  }
+}
+
+declare module "@deepseek-ai/dsh-typert-protocol" {
+  interface RemoteErrorDetailsMap {
+    "dshTerminal/not-terminal": Record<string, never>;
+    "dshTerminal/bad-layout": Record<string, never>;
+  }
+}
+
+interface TerminalImpl {
+  watch(signal: AbortSignal): Promise<AsyncIterable<readonly TerminalSessionInfo[]>>;
+  config(): Promise<TerminalConfigResponse>;
+  layout(sessionId: string): Promise<TerminalLayoutResponse>;
+  saveLayout(sessionId: string, layout: unknown): Promise<void>;
+  create(target: { workspaceId?: unknown; cwd?: unknown } | null): Promise<string>;
+  forget(sessionId: string): Promise<boolean>;
+  attach(
+    sessionId: string,
+    paneId: string,
+    from: string | null,
+    cols: number,
+    rows: number,
+    input: AsyncIterable<ClientMessage>,
+    signal: AbortSignal,
+  ): AsyncIterable<ServerMessage>;
+}
+
+/** 终端会话的 Remote 服务（只给本机所有者：shell 以本机用户身份运行）。 */
+export class TerminalRemote extends TypertRemoteService {
+  constructor(
+    ctx: Context,
+    private readonly impl: TerminalImpl,
+  ) {
+    super(ctx, NS.terminal);
+  }
+
+  /** 终端会话与各窗格现状：先推一份，之后有变化就推。 */
+  @Remote({ mode: "stream" })
+  async *watch(signal: AbortSignal): AsyncIterable<readonly TerminalSessionInfo[]> {
+    ownerOnly(this.ctx);
+    yield* await this.impl.watch(signal);
+  }
+
+  /** kitty 快捷键、外观、shell。 */
+  @Remote
+  async config(signal: AbortSignal): Promise<TerminalConfigResponse> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return plain(await this.impl.config());
+  }
+
+  @Remote
+  async layout(sessionId: string, signal: AbortSignal): Promise<TerminalLayoutResponse> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return plain(await this.impl.layout(sessionId));
+  }
+
+  @Remote
+  async saveLayout(sessionId: string, layout: unknown, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    await this.impl.saveLayout(sessionId, layout);
+  }
+
+  /** 新建终端会话：`{ workspaceId }` 或 `{ cwd }`，返回会话 id。 */
+  @Remote
+  async create(target: { workspaceId?: unknown; cwd?: unknown } | null, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.impl.create(target);
+  }
+
+  /** 维护用：结束会话的所有窗格并去掉终端标记。 */
+  @Remote
+  async forget(sessionId: string, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.impl.forget(sessionId);
+  }
+
+  /**
+   * 窗格双工流：下行先一帧快照，再是输出、退出；上行是输入、改尺寸、关闭。
+   * 窗格还没有进程时按 from（继承目录的窗格）拉起。
+   */
+  @Remote({ mode: "stream" })
+  attach(sessionId: string, paneId: string, from: string | null, cols: number, rows: number, signal: AbortSignal): AsyncIterable<ServerMessage> {
+    ownerOnly(this.ctx);
+    const invocation = (this.ctx as unknown as { invocation: { uplink<T>(): AsyncIterable<T> } }).invocation;
+    return this.impl.attach(sessionId, paneId, from, clamp(cols, 2, 1000, 80), clamp(rows, 1, 500, 24), invocation.uplink<ClientMessage>(), signal);
+  }
+}
+
 export function apply(ctx: Context): void {
   const logger = ctx.logger("dsh-config-terminal");
   const host = ctx as unknown as {
     sessionController: SessionController;
     workspaceRegistry: WorkspaceRegistry;
     sessions: { get(id: string): LiveSession | undefined };
-    webServer: {
-      register(route: WebRoute): () => void;
-      registerUpgrade(route: {
-        path: string;
-        handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
-      }): () => void;
-    };
+    webServer: { register(route: WebRoute): () => void };
+    subprocess: SubprocessRuntime;
   };
-  const req = dshRequire();
-  const pty = req("node-pty") as NodePty;
-  const { WebSocketServer } = req("ws") as WsModule;
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const panes = registry().panes;
 
   /* ----- 持久化 ----- */
@@ -405,7 +411,7 @@ export function apply(ctx: Context): void {
       client.pending.push(message);
       return;
     }
-    if (client.ws.readyState === 1) client.ws.send(JSON.stringify(message));
+    client.queue.push(message);
   };
   const broadcast = (pane: PaneRecord, message: ServerMessage): void => {
     for (const client of pane.clients) send(client, message);
@@ -421,11 +427,19 @@ export function apply(ctx: Context): void {
   const IDLE_AFTER_MS = 10_000;
 
   const setRunning = (sessionId: string, running: boolean): void => {
-    emit("api-session/status", sessionId, running);
+    try {
+      emit("api-session/status", sessionId, running);
+    } catch {
+      // 上下文已失效（插件卸载中）
+    }
   };
   const emitActivity = (sessionId: string, at: number): void => {
     activityEmittedAt.set(sessionId, at);
-    emit("api-session/activity", sessionId, at);
+    try {
+      emit("api-session/activity", sessionId, at);
+    } catch {
+      // 同上
+    }
   };
 
   /** 终端有了非回显输出：列表里显示在跑，按最近输出排序（节流）。 */
@@ -456,10 +470,11 @@ export function apply(ctx: Context): void {
 
   /** 与 session-activity.ts 一致：会话有活动时，所属工作区移到注册表顺序最前。 */
   const promoteWorkspace = async (cwd: string): Promise<void> => {
-    const registry = (ctx as unknown as {
-      workspaceRegistry?: { resolveByPath(path: string): Promise<{ id: string } | undefined>; list(): { id: string }[]; insertBefore(id: string, beforeId?: string): Promise<unknown> };
-    }).workspaceRegistry;
     try {
+      // 读服务也放在 try 里：插件卸载后上下文失效，读服务会同步抛错
+      const registry = (ctx as unknown as {
+        workspaceRegistry?: { resolveByPath(path: string): Promise<{ id: string } | undefined>; list(): { id: string }[]; insertBefore(id: string, beforeId?: string): Promise<unknown> };
+      }).workspaceRegistry;
       const workspace = await registry?.resolveByPath(cwd);
       if (registry === undefined || workspace === undefined) return;
       const ordered = registry.list();
@@ -486,7 +501,12 @@ export function apply(ctx: Context): void {
       const now = Date.now();
       if (now - pane.lastInputAt > ECHO_WINDOW_MS) {
         pane.lastOutputAt = now;
-        noteOutput(pane.sessionId, now);
+        // 输出回调来自子进程的数据事件：这里抛错会成为未捕获异常、让整个 DSH 退出，必须兜住
+        try {
+          noteOutput(pane.sessionId, now);
+        } catch (error) {
+          logger.warn("终端活动广播失败：%s", String(error));
+        }
       }
       broadcast(pane, { t: "o", d: data });
     },
@@ -494,7 +514,7 @@ export function apply(ctx: Context): void {
       if (pane.exited) return;
       pane.exited = true;
       broadcast(pane, { t: "exit", code });
-      for (const client of pane.clients) client.ws.close(1000, "exit");
+      for (const client of pane.clients) client.queue.end();
       pane.clients.clear();
       panes.delete(pane.id);
       pane.headless.dispose();
@@ -521,7 +541,16 @@ export function apply(ctx: Context): void {
       if (value !== undefined && !key.startsWith("DSH_SESSION") && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
     }
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "dsh-terminal", DSH_TERMINAL_SESSION: sessionId });
-    const child = pty.spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env });
+    const term = await host.subprocess.spawnTerminal({
+      argv: [shell],
+      cwd,
+      env,
+      cols,
+      rows,
+      terminalType: "xterm-256color",
+      shellActivity: false,
+      graceMs: 2_000,
+    });
     const headless = new HeadlessTerminal({
       cols,
       rows,
@@ -534,7 +563,7 @@ export function apply(ctx: Context): void {
       id: paneId,
       sessionId,
       shellName: basename(shell),
-      pty: child,
+      term,
       headless,
       serialize,
       clients: new Set(),
@@ -547,13 +576,21 @@ export function apply(ctx: Context): void {
     pane.hooks = makeHooks(pane);
     // 查询应答（光标位置、设备属性……）：有浏览器连着时由浏览器的终端回答，没人连着时由无界面终端代答
     headless.onData((data) => {
-      if (pane.clients.size === 0 && !pane.exited) child.write(data);
+      if (pane.clients.size === 0 && !pane.exited) void term.write(data).catch(() => {});
     });
     headless.onTitleChange((title) => {
       pane.title = title;
     });
-    child.onData((data) => pane.hooks.data(data));
-    child.onExit(({ exitCode }) => pane.hooks.exit(exitCode));
+    // 输出必须一直读（有背压：没人读时 shell 会卡在写输出上）
+    const decoder = new StringDecoder("utf8");
+    term.output.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      if (text !== "") pane.hooks.data(text);
+    });
+    void term.done.then(
+      (outcome) => pane.hooks.exit((outcome as { exitCode?: number | null }).exitCode ?? null),
+      () => pane.hooks.exit(null),
+    );
     panes.set(paneId, pane);
     logger.info("终端窗格 %s 启动：%s（%s）", paneId, shell, cwd);
     return pane;
@@ -562,15 +599,11 @@ export function apply(ctx: Context): void {
   const paneCwd = async (paneId: string): Promise<string | null> => {
     const pane = panes.get(paneId);
     if (pane === undefined || pane.exited) return null;
-    return (await readPaneProcess(pane.pty.pid, pane.shellName)).cwd;
+    return (await readPaneProcess(pane.term.pid, pane.shellName)).cwd;
   };
 
   const killPane = (pane: PaneRecord): void => {
-    try {
-      pane.pty.kill("SIGHUP");
-    } catch (error) {
-      logger.warn("关闭窗格 %s 失败：%s", pane.id, String(error));
-    }
+    pane.term.terminate().catch((error: unknown) => logger.warn("关闭窗格 %s 失败：%s", pane.id, String(error)));
   };
 
   /** 同一窗格同时只拉起一次（浏览器重连与启动时的恢复可能撞在一起）。 */
@@ -606,7 +639,7 @@ export function apply(ctx: Context): void {
         await new Promise((resolve) => setTimeout(resolve, 300));
         if (!pane.exited) {
           logger.info("窗格 %s 恢复代理：%s", paneId, line);
-          pane.pty.write(`${line}\r`);
+          void pane.term.write(`${line}\r`).catch(() => {});
         }
       }
       return pane;
@@ -615,97 +648,73 @@ export function apply(ctx: Context): void {
     return task;
   };
 
-  /* ----- WebSocket ----- */
-  const attach = async (ws: WebSocketLike, params: URLSearchParams): Promise<void> => {
+  /* ----- 窗格数据流（Remote attach） ----- */
+  const resizePane = (pane: PaneRecord, cols: number, rows: number): void => {
+    if (cols === pane.cols && rows === pane.rows) return;
+    pane.cols = cols;
+    pane.rows = rows;
+    void pane.term.resize(cols, rows).catch(() => {});
+    pane.headless.resize(cols, rows);
+  };
+
+  /** 接上一个窗格：先推快照再推输出；上行的输入、改尺寸、关闭交给 handle。 */
+  async function* attachPane(
+    sessionId: string,
+    paneId: string,
+    from: string | null,
+    cols: number,
+    rows: number,
+    input: AsyncIterable<ClientMessage>,
+    signal: AbortSignal,
+  ): AsyncIterable<ServerMessage> {
     await ready;
-    const sessionId = params.get("session") ?? "";
-    const paneId = params.get("pane") ?? "";
-    const stored = store.sessions[sessionId];
-    if (stored === undefined || !ID_PATTERN.test(paneId)) {
-      ws.close(4404, "not a terminal session");
-      return;
+    if (store.sessions[sessionId] === undefined || !ID_PATTERN.test(paneId)) {
+      throw new RemoteError("dshTerminal/not-terminal", "不是终端会话", {});
     }
-    const cols = clamp(params.get("cols"), 2, 1000, 80);
-    const rows = clamp(params.get("rows"), 1, 500, 24);
     let pane = panes.get(paneId);
     if (pane !== undefined && pane.sessionId !== sessionId) {
-      ws.close(4403, "pane belongs to another session");
-      return;
+      throw new RemoteError("dshTerminal/not-terminal", "窗格属于别的会话", {});
     }
-    if (pane === undefined) {
-      const from = params.get("from");
+    if (pane === undefined || pane.exited) {
       try {
         pane = await ensurePane(sessionId, paneId, cols, rows, from === null || from === "" ? undefined : from);
       } catch (error) {
         logger.warn("启动窗格失败：%s", String(error));
-        ws.send(JSON.stringify({ t: "err", message: `启动 shell 失败：${String(error)}` } satisfies ServerMessage));
-        ws.close(1011, "spawn failed");
+        yield { t: "err", message: `启动 shell 失败：${String(error)}` };
         return;
       }
-    } else if (pane.cols !== cols || pane.rows !== rows) {
-      pane.cols = cols;
-      pane.rows = rows;
-      pane.pty.resize(cols, rows);
-      pane.headless.resize(cols, rows);
-    }
+    } else resizePane(pane, cols, rows);
     const record = pane;
-    const client: Client = { ws, pending: [] };
+    const client: Client = { queue: new PushQueue<ServerMessage>(), pending: [] };
     record.clients.add(client);
     // 等无界面终端处理完已收到的输出再拍快照；拍快照之后到的输出在 pending 里补发
     record.headless.write("", () => {
       const pending = client.pending ?? [];
       client.pending = null;
-      send(client, { t: "snap", data: record.serialize.serialize(), cols: record.cols, rows: record.rows });
-      for (const message of pending) send(client, message);
+      client.queue.push({ t: "snap", data: record.serialize.serialize(), cols: record.cols, rows: record.rows });
+      for (const message of pending) client.queue.push(message);
     });
-    ws.on("message", (raw) => {
-      let message: ClientMessage;
+    void (async () => {
       try {
-        message = JSON.parse(String(raw)) as ClientMessage;
-      } catch {
-        return;
-      }
-      if (record.exited) return;
-      if (message.t === "i" && typeof message.d === "string") {
-        record.lastInputAt = Date.now();
-        record.pty.write(message.d);
-      } else if (message.t === "r") {
-        const c = clamp(message.cols, 2, 1000, record.cols);
-        const r = clamp(message.rows, 1, 500, record.rows);
-        if (c !== record.cols || r !== record.rows) {
-          record.cols = c;
-          record.rows = r;
-          record.pty.resize(c, r);
-          record.headless.resize(c, r);
+        for await (const message of input) {
+          if (record.exited) break;
+          if (message.t === "i" && typeof message.d === "string") {
+            record.lastInputAt = Date.now();
+            void record.term.write(message.d).catch(() => {});
+          } else if (message.t === "r") {
+            resizePane(record, clamp(message.cols, 2, 1000, record.cols), clamp(message.rows, 1, 500, record.rows));
+          } else if (message.t === "close") killPane(record);
         }
-      } else if (message.t === "close") {
-        killPane(record);
+      } catch {
+        // 浏览器断开：下行也随之结束
       }
-    });
-    ws.on("close", () => {
+    })();
+    try {
+      yield* client.queue.drain(signal);
+    } finally {
       record.clients.delete(client);
-    });
-    ws.on("error", () => {
-      record.clients.delete(client);
-    });
-  };
-
-  const upgradeRoute = {
-    path: `${TERMINAL_ROUTE}/ws`,
-    handler: (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      if (!sameOrigin(request)) {
-        socket.destroy();
-        return;
-      }
-      const params = new URL(request.url ?? "/", "http://x").searchParams;
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        attach(ws, params).catch((error) => {
-          logger.warn("终端连接失败：%s", String(error));
-          ws.close(1011, "attach failed");
-        });
-      });
-    },
-  };
+    }
+  }
 
   /* ----- 归档：有活着的窗格就算会话还有活动；带「停止并归档」时结束这些进程 ----- */
   const events = ctx as unknown as {
@@ -736,7 +745,7 @@ export function apply(ctx: Context): void {
    * 定时器每 4 秒刷一遍活着的窗格；状态接口用最近一次的结果（太旧才现读）。
    */
   const refreshPane = async (pane: PaneRecord): Promise<PaneProcess> => {
-    const proc = await readPaneProcess(pane.pty.pid, pane.shellName);
+    const proc = await readPaneProcess(pane.term.pid, pane.shellName);
     pane.proc = { at: Date.now(), value: proc };
     const stored = store.sessions[pane.sessionId];
     const command = proc.running ? proc.foreground : null;
@@ -781,10 +790,12 @@ export function apply(ctx: Context): void {
     return proc;
   };
 
+  // 定时刷新活着的窗格；现状有变化就推给订阅的浏览器（watch）
   const refreshTimer = setInterval(() => {
-    for (const pane of panes.values()) {
-      if (!pane.exited) void refreshPane(pane).catch(() => {});
-    }
+    void (async () => {
+      await Promise.all([...panes.values()].filter((p) => !p.exited).map((p) => refreshPane(p).catch(() => {})));
+      await publish();
+    })();
   }, 4_000);
 
   const paneInfo = async (sessionId: string, paneId: string): Promise<PaneInfo> => {
@@ -816,6 +827,20 @@ export function apply(ctx: Context): void {
     panes: await Promise.all((stored.layout === undefined ? [] : allPaneIds(stored.layout)).map((paneId) => paneInfo(id, paneId))),
   });
 
+  let current: readonly TerminalSessionInfo[] = [];
+  let currentJson = "[]";
+  const changes = new Changes<readonly TerminalSessionInfo[]>(() => current);
+  /** 重算全部终端会话的现状；变了就推送。 */
+  const publish = async (): Promise<void> => {
+    await ready;
+    const next = await Promise.all(Object.entries(store.sessions).map(([id, s]) => sessionInfo(id, s)));
+    const json = JSON.stringify(next);
+    if (json === currentJson) return;
+    current = JSON.parse(json) as TerminalSessionInfo[];
+    currentJson = json;
+    changes.bump();
+  };
+
   /* ----- 建会话 ----- */
   const createSession = async (input: { workspaceId?: string; cwd?: string }): Promise<string> => {
     const controller = host.sessionController;
@@ -839,129 +864,99 @@ export function apply(ctx: Context): void {
     return sessionId;
   };
 
-  /* ----- 路由 ----- */
-  const viewFile = fileURLToPath(new URL("./terminal-view.js", import.meta.url));
-  const writeAllowed = (request: IncomingMessage) => request.headers[TERMINAL_HEADER] === TERMINAL_HEADER_VALUE;
+  /* ----- Remote 服务 ----- */
+  new TerminalRemote(ctx, {
+    watch: async (signal) => {
+      await publish();
+      // 新打开的页面：把终端会话的「在跑」与最近活动时刻重新广播给会话列表
+      announce();
+      return changes.watch(signal);
+    },
+    config: async () => {
+      const config = await kittyConfig();
+      return { ok: true, mappings: config.mappings, appearance: config.appearance, shell: await resolveShell(config.shell) };
+    },
+    layout: async (sessionId) => {
+      await ready;
+      const stored = store.sessions[sessionId];
+      if (stored === undefined) throw new RemoteError("dshTerminal/not-terminal", "不是终端会话", {});
+      return { ok: true, layout: stored.layout ?? null, cwd: stored.cwd };
+    },
+    saveLayout: async (sessionId, raw) => {
+      await ready;
+      const stored = store.sessions[sessionId];
+      if (stored === undefined) throw new RemoteError("dshTerminal/not-terminal", "不是终端会话", {});
+      const layout = normalizeLayout(raw);
+      if (layout === null) throw new RemoteError("dshTerminal/bad-layout", "布局无效", {});
+      stored.layout = layout;
+      // 不在布局里的窗格：关掉进程、忘掉目录
+      const keep = new Set(allPaneIds(layout));
+      for (const pane of panes.values()) if (pane.sessionId === sessionId && !keep.has(pane.id)) killPane(pane);
+      if (stored.paneCwd !== undefined) {
+        for (const paneId of Object.keys(stored.paneCwd)) if (!keep.has(paneId)) delete stored.paneCwd[paneId];
+      }
+      scheduleSave();
+      void publish();
+    },
+    create: async (target) => {
+      await ready;
+      const input: { workspaceId?: string; cwd?: string } = {};
+      if (typeof target?.workspaceId === "string" && target.workspaceId !== "") input.workspaceId = target.workspaceId;
+      else if (typeof target?.cwd === "string" && target.cwd !== "") input.cwd = target.cwd;
+      const sessionId = await createSession(input);
+      void publish();
+      return sessionId;
+    },
+    forget: async (sessionId) => {
+      // 维护用：结束会话的所有窗格并去掉终端标记（会话本身保留，变回普通会话）
+      await ready;
+      if (store.sessions[sessionId] === undefined) return false;
+      for (const pane of alivePanes(sessionId)) killPane(pane);
+      delete store.sessions[sessionId];
+      await saveNow();
+      void publish();
+      return true;
+    },
+    attach: attachPane,
+  });
 
-  const route: WebRoute = {
-    kind: "prefix",
-    path: TERMINAL_ROUTE,
+  /* ----- 静态脚本：按需加载的 xterm 视图（浏览器 ESM） ----- */
+  const viewFile = fileURLToPath(new URL("./terminal-view.js", import.meta.url));
+  const viewRoute: WebRoute = {
+    kind: "exact",
+    path: `${TERMINAL_ROUTE}/view.js`,
     handler: async (request, response) => {
-      const url = new URL(request.url ?? "/", "http://x");
-      const sub = url.pathname.slice(TERMINAL_ROUTE.length);
+      if (request.method !== "GET") {
+        response.writeHead(405).end();
+        return;
+      }
       try {
-        await ready;
-        if (sub === "/sessions" && request.method === "GET") {
-          if (url.searchParams.get("announce") === "1") announce();
-          const sessions = await Promise.all(Object.entries(store.sessions).map(([id, s]) => sessionInfo(id, s)));
-          respondJson(response, 200, { ok: true, sessions });
+        const info = await stat(viewFile);
+        const etag = `"${info.mtimeMs.toString(36)}-${info.size.toString(36)}"`;
+        if (request.headers["if-none-match"] === etag) {
+          response.writeHead(304, { etag, "cache-control": "no-cache" }).end();
           return;
         }
-        if (sub === "/config" && request.method === "GET") {
-          const config = await kittyConfig();
-          const body: TerminalConfigResponse = {
-            ok: true,
-            mappings: config.mappings,
-            appearance: config.appearance,
-            shell: await resolveShell(config.shell),
-          };
-          respondJson(response, 200, body);
-          return;
-        }
-        if (sub === "/layout") {
-          const sessionId = url.searchParams.get("session") ?? "";
-          const stored = store.sessions[sessionId];
-          if (stored === undefined) {
-            respondJson(response, 404, { ok: false, error: "不是终端会话" });
-            return;
-          }
-          if (request.method === "GET") {
-            respondJson(response, 200, { ok: true, layout: stored.layout ?? null, cwd: stored.cwd });
-            return;
-          }
-          if (request.method === "PUT") {
-            if (!writeAllowed(request)) {
-              respondJson(response, 403, { ok: false, error: "forbidden" });
-              return;
-            }
-            const layout = normalizeLayout(await readJson(request));
-            if (layout === null) {
-              respondJson(response, 400, { ok: false, error: "布局无效" });
-              return;
-            }
-            stored.layout = layout;
-            // 不在布局里的窗格：关掉进程、忘掉目录
-            const keep = new Set(allPaneIds(layout));
-            for (const pane of panes.values()) if (pane.sessionId === sessionId && !keep.has(pane.id)) killPane(pane);
-            if (stored.paneCwd !== undefined) {
-              for (const paneId of Object.keys(stored.paneCwd)) if (!keep.has(paneId)) delete stored.paneCwd[paneId];
-            }
-            scheduleSave();
-            respondJson(response, 200, { ok: true });
-            return;
-          }
-        }
-        if (sub === "/create" && request.method === "POST") {
-          if (!writeAllowed(request)) {
-            respondJson(response, 403, { ok: false, error: "forbidden" });
-            return;
-          }
-          const body = ((await readJson(request)) ?? {}) as { workspaceId?: unknown; cwd?: unknown };
-          const input: { workspaceId?: string; cwd?: string } = {};
-          if (typeof body.workspaceId === "string" && body.workspaceId !== "") input.workspaceId = body.workspaceId;
-          else if (typeof body.cwd === "string" && body.cwd !== "") input.cwd = body.cwd;
-          const sessionId = await createSession(input);
-          respondJson(response, 200, { ok: true, sessionId });
-          return;
-        }
-        if (sub === "/forget" && request.method === "POST") {
-          // 维护用：结束会话的所有窗格并去掉终端标记（会话本身保留，变回普通会话）
-          if (!writeAllowed(request)) {
-            respondJson(response, 403, { ok: false, error: "forbidden" });
-            return;
-          }
-          const body = ((await readJson(request)) ?? {}) as { sessionId?: unknown };
-          const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
-          if (store.sessions[sessionId] === undefined) {
-            respondJson(response, 404, { ok: false, error: "不是终端会话" });
-            return;
-          }
-          for (const pane of alivePanes(sessionId)) killPane(pane);
-          delete store.sessions[sessionId];
-          await saveNow();
-          respondJson(response, 200, { ok: true });
-          return;
-        }
-        if (sub === "/view.js" && request.method === "GET") {
-          const info = await stat(viewFile);
-          const etag = `"${info.mtimeMs.toString(36)}-${info.size.toString(36)}"`;
-          if (request.headers["if-none-match"] === etag) {
-            response.writeHead(304, { etag, "cache-control": "no-cache" }).end();
-            return;
-          }
-          response.writeHead(200, {
-            "cache-control": "no-cache",
-            "content-type": "text/javascript; charset=utf-8",
-            "x-content-type-options": "nosniff",
-            etag,
-          });
-          response.end(await readFile(viewFile));
-          return;
-        }
-        respondJson(response, 404, { ok: false, error: "not found" });
+        response.writeHead(200, {
+          "cache-control": "no-cache",
+          "content-type": "text/javascript; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          etag,
+        });
+        response.end(await readFile(viewFile));
       } catch (error) {
-        logger.warn("终端接口 %s 出错：%s", sub, String(error));
-        if (!response.headersSent) respondJson(response, 500, { ok: false, error: String(error) });
-        else response.end();
+        logger.warn("读取终端视图脚本失败：%s", String(error));
+        if (!response.headersSent) response.writeHead(404).end();
       }
     },
   };
-  ctx.effect(() => host.webServer.register(route), "dsh-config: terminal API");
-  ctx.effect(() => host.webServer.registerUpgrade(upgradeRoute), "dsh-config: terminal stream");
+  ctx.effect(() => host.webServer.register(viewRoute), "dsh-config: terminal view script");
   ctx.effect(
     () => () => {
       // 插件卸载 / 热重载：断开浏览器（会自动重连到新模块），进程保留；之后的窗格退出不改存档
       registry().unloading = true;
+      // 卸载后到新模块接手前，窗格输出只记进屏幕，不再碰本模块（已失效）的上下文
+      for (const pane of panes.values()) pane.hooks = detachedHooks(pane);
       for (const [sessionId, timer] of runningSessions) {
         clearTimeout(timer);
         setRunning(sessionId, false);
@@ -969,10 +964,10 @@ export function apply(ctx: Context): void {
       runningSessions.clear();
       clearInterval(refreshTimer);
       for (const pane of panes.values()) {
-        for (const client of pane.clients) client.ws.close(1012, "reload");
+        // 断开浏览器（会自动重新订阅到新模块）
+        for (const client of pane.clients) client.queue.end();
         pane.clients.clear();
       }
-      wss.close();
       if (saveTimer !== undefined) {
         clearTimeout(saveTimer);
         void saveNow();

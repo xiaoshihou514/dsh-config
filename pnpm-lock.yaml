@@ -56,6 +56,9 @@ importers:
       '@deepseek-ai/dsh-settings':
         specifier: ^0.2.3-alpha.3
         version: 0.2.3-alpha.3(15df83eb7839004423247f5564853d5c)
+      '@deepseek-ai/dsh-subprocess':
+        specifier: 0.2.3-alpha.3
+        version: 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))(@deepseek-ai/dsh-http-proxy@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))
       '@deepseek-ai/dsh-tools':
         specifier: ^0.2.3-alpha.3
         version: 0.2.3-alpha.3(f258d8938b04937e0caa2b4e24610d9f)
@@ -395,6 +398,11 @@ packages:
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.0-alpha.2
 
+  '@deepseek-ai/dsh-http-proxy@0.2.3-alpha.3':
+    resolution: {integrity: sha512-VNdAjAFUE/LCb2POTNvUvvoHZZ1prBS5rEwNZQFhVwXkHV/7wGvCtXw07VgeJrvceU1sPX3Tv1xn2L3lkGvEgg==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0-alpha.2
+
   '@deepseek-ai/dsh-launch-environment@0.2.3-alpha.3':
     resolution: {integrity: sha512-wUoKDFZF+INCvq0Czsr2JEZJsWZwu92MH6ikfTUhLlnWtIhXEv908c1n3q3QZin1xpIEEYrNOGaB48TbifJRkg==}
     peerDependencies:
@@ -587,6 +595,13 @@ packages:
         optional: true
       '@deepseek-ai/dsh-workspace':
         optional: true
+
+  '@deepseek-ai/dsh-subprocess@0.2.3-alpha.3':
+    resolution: {integrity: sha512-/JGT8a+mvDPax8I+x5idakx5qZlv7QORGdKHq2wNFxyAz17YbUc9sO4yLeHQokYkenMesrH6x0USWssCD67bKA==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0-alpha.2
+      '@deepseek-ai/dsh-error': 0.2.3-alpha.3
+      '@deepseek-ai/dsh-http-proxy': 0.2.3-alpha.3
 
   '@deepseek-ai/dsh-system-prompt@0.2.3-alpha.3':
     resolution: {integrity: sha512-KJswT6Lo6xK15Idkj0SjWoipDXY+DaFaxhl5xjjf2chc1RD09+6u7uZ58ZkVqgqkF6H7OcbKC7M4qRYHvA2xNQ==}
@@ -1496,6 +1511,10 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
+  undici@8.12.4:
+    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+    engines: {node: '>=22.19.0'}
+
   vary@1.1.2:
     resolution: {integrity: sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==}
     engines: {node: '>= 0.8'}
@@ -1926,6 +1945,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@deepseek-ai/dsh-http-proxy@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.0-alpha.2(@deepseek-ai/cordis-plugin-include@1.2.0-alpha.2)(@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.2(@deepseek-ai/cordis@4.2.0-alpha.2)(node-addon-require-builtin@0.1.10))
+      undici: 8.12.4
+
   '@deepseek-ai/dsh-launch-environment@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.2(@deepseek-ai/cordis-plugin-include@1.2.0-alpha.2)(@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.2(@deepseek-ai/cordis@4.2.0-alpha.2)(node-addon-require-builtin@0.1.10))
@@ -2150,6 +2174,12 @@ snapshots:
       '@deepseek-ai/dsh-session-query': 0.2.3-alpha.3(32e484153ec610846087d7b14fe4d30b)
       '@deepseek-ai/dsh-user-approval': 0.2.3-alpha.3(12ea5a93ce044e0a84cb1811655316c7)
       '@deepseek-ai/dsh-workspace': 0.2.3-alpha.3(44036c634b703c048df3fa7e17352a48)
+
+  '@deepseek-ai/dsh-subprocess@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))(@deepseek-ai/dsh-http-proxy@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.0-alpha.2(@deepseek-ai/cordis-plugin-include@1.2.0-alpha.2)(@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.2(@deepseek-ai/cordis@4.2.0-alpha.2)(node-addon-require-builtin@0.1.10))
+      '@deepseek-ai/dsh-error': 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)
+      '@deepseek-ai/dsh-http-proxy': 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)
 
   '@deepseek-ai/dsh-system-prompt@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-llm@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)))(@deepseek-ai/dsh-scope@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))(@deepseek-ai/dsh-session-projection@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-session@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))(@deepseek-ai/dsh-scope@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))))(@deepseek-ai/dsh-session@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))(@deepseek-ai/dsh-scope@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)))':
     dependencies:
@@ -2859,6 +2889,8 @@ snapshots:
       quansync: 1.0.0
 
   undici-types@6.21.0: {}
+
+  undici@8.12.4: {}
 
   vary@1.1.2: {}
 

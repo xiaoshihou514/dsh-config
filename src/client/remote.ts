@@ -9,6 +9,14 @@ import type { RemoteResult, RemoteStreamHandle } from "@deepseek-ai/dsh-typert-p
 import { contribution, NS } from "../remote/contribution.ts";
 import type { PendingContinue } from "../auto-continue.ts";
 import type { ProviderKind, VisibleUsage } from "../usage-api.ts";
+import type { TerminalLayout } from "../terminal/layout.ts";
+import type {
+  ClientMessage,
+  ServerMessage,
+  TerminalConfigResponse,
+  TerminalLayoutResponse,
+  TerminalSessionInfo,
+} from "../terminal/protocol.ts";
 
 declare module "@deepseek-ai/dsh-typert-protocol" {
   interface TypertRemoteNamespaceMap {
@@ -16,6 +24,22 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       watch(signal?: AbortSignal): RemoteStreamHandle<Record<string, PendingContinue>, never>;
       cancel(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<boolean>>;
       continueNow(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<boolean>>;
+    };
+    dshTerminal: {
+      watch(signal?: AbortSignal): RemoteStreamHandle<TerminalSessionInfo[], never>;
+      config(signal?: AbortSignal): Promise<RemoteResult<TerminalConfigResponse>>;
+      layout(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<TerminalLayoutResponse>>;
+      saveLayout(sessionId: string, layout: TerminalLayout, signal?: AbortSignal): Promise<RemoteResult<void>>;
+      create(target: { workspaceId?: string; cwd?: string }, signal?: AbortSignal): Promise<RemoteResult<string>>;
+      forget(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<boolean>>;
+      attach(
+        sessionId: string,
+        paneId: string,
+        from: string | null,
+        cols: number,
+        rows: number,
+        signal?: AbortSignal,
+      ): RemoteStreamHandle<ServerMessage, ClientMessage>;
     };
     dshUsage: {
       watch(signal?: AbortSignal): RemoteStreamHandle<VisibleUsage, never>;

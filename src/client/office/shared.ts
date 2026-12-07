@@ -6,8 +6,8 @@
  *   照样入选——子代理本身不入选，但算进它所属项目的忙闲（见 projects.ts）。
  *   在跑的优先，其次按最近活动；最多 {@link SOLO_CAP} 人，多出的只在 HUD 提示人数。
  * - 终端会话（见 office/terminal.ts）同样入选：忙闲与最近活动看终端输出，人设看终端里跑的程序。
- * - 详情：`GET /dsh-config/office/solo?ids=…` 只为入选者补模型、当前动作、最近一轮（宿主按存储版本缓存摘要），
- *   带 ETag 轮询：在共享办公室里每 3 秒，其他时候每 15 秒（老板办公室的单智能体汇报与 HUD 角标要用）。
+ * - 详情：Remote `dshOffice.solo(ids, known)` 只为入选者补模型、当前动作、最近一轮（宿主按存储版本缓存摘要），
+ *   带 etag 轮询：在共享办公室里每 3 秒，其他时候每 15 秒（老板办公室的单智能体汇报与 HUD 角标要用）。
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -15,6 +15,7 @@ import type { OfficeMember, OfficeSnapshot } from "../../office/types.ts";
 import { terminalMember } from "../../office/terminal.ts";
 import { sessionBusy } from "../../terminal/protocol.ts";
 import { useTerminals, type TerminalSnapshot } from "../terminal/store.ts";
+import { officeApi } from "./api.ts";
 
 /** 共享办公室座位数（与场景排式布局一致）。 */
 export const SOLO_CAP = 24;
@@ -173,23 +174,19 @@ export function useSoloSnapshot(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const response = await fetch(`/dsh-config/office/solo?ids=${encodeURIComponent(idKey)}`, {
-          headers: { "x-dsh-config": "agent-office", ...(etag ? { "if-none-match": etag } : {}) },
-          cache: "no-store",
-        });
-        if (response.status === 200) {
-          etag = response.headers.get("etag") ?? "";
-          const body = (await response.json()) as { members?: OfficeMember[] };
+        const result = await officeApi().solo(idKey.split(","), etag || null);
+        if (!result.ok) {
+          if (!stopped) setError(result.error.message);
+        } else if (!result.value.notModified) {
+          etag = result.value.etag;
+          const fresh = result.value.members;
           if (!stopped) {
-            setMembers(body.members ?? []);
+            setMembers([...fresh]);
             setError(null);
           }
-        } else if (response.status !== 304) {
-          const body = (await response.json().catch(() => ({}))) as { error?: string };
-          if (!stopped) setError(body.error ?? `HTTP ${response.status}`);
         }
       } catch (reason) {
-        if (!stopped) setError(String(reason));
+        if (!stopped) setError(reason instanceof Error ? reason.message : String(reason));
       }
       const wait = (active ? POLL_MS : POLL_MS * 5) * (document.hidden ? 4 : 1);
       if (!stopped) timer = setTimeout(poll, wait);

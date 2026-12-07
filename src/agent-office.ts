@@ -1,21 +1,22 @@
 /**
- * 智能体办公室（宿主半侧）。
+ * 智能体办公室（宿主半侧）：Remote 服务 `dshOffice`（{@link OfficeRemote}，只给本机所有者）。
  *
- * - `GET /dsh-config/office?lead=<会话 id>`：从 Lead 与各成员会话推导
- *   {@link OfficeSnapshot}。已加载的会话读内存（最新），未加载的读持久化
- *   存储（按存储版本缓存摘要）。带 ETag，浏览器轮询时未变化返回 304。
- * - `POST /dsh-config/office/override`：手动指定成员的岗位 / 人设 / 档位（自动识别
- *   不准时用），持久化在 `$DSH_HOME/dsh-config/office-overrides.json`，按成员会话 id 记。
- * - `GET /dsh-config/office/teams`：组建过团队的会话（Lead），按最近活跃排序；同一文件夹可以有
- *   多个团队（各自独立，前端用组长会话标题区分），供全屏办公室切换项目。
- * - `GET /dsh-config/office/models`、`POST /dsh-config/office/model`：手动给成员换模型（见
- *   `office/member-model.ts`）。
- * - `GET /dsh-config/office/solo?ids=a,b,…`：共享办公室的单智能体（浏览器按会话列表选好入选者，
- *   这里只处理传入的几个，按存储版本缓存摘要）。带 ETag，轮询时未变化返回 304。
- * - `GET /dsh-config/office/leads?ids=a,b,…`：老板办公室的组长（浏览器按会话列表挑出 24 小时内活跃的团队，
- *   这里只处理传入的组长及其组员，摘要按存储版本缓存），给出判定「汇报 / 出错 / 等组员」所需的事实。带 ETag。
- * - `GET /dsh-config/office/scene.js`：按需加载的 three.js 体素场景（ESM），带
- *   ETag（文件修改时间），浏览器协商缓存；重建后刷新即可生效。
+ * - `snapshot(lead, known)`：从 Lead 与各成员会话推导 {@link OfficeSnapshot}。已加载的会话读内存
+ *   （最新），未加载的读持久化存储（按存储版本缓存摘要）。带 etag，浏览器轮询时把上次的 etag
+ *   作为 known 传回，未变化只回 `{ notModified: true, etag }`；找不到组长报 `dshOffice/not-found`。
+ * - `setOverride(input)`：手动指定成员的岗位 / 人设 / 档位（自动识别不准时用），持久化在
+ *   `$DSH_HOME/dsh-config/office-overrides.json`，按成员会话 id 记。
+ * - `teams()`：组建过团队的会话（Lead），按最近活跃排序；同一文件夹可以有多个团队（各自独立，
+ *   前端用组长会话标题区分），供全屏办公室切换项目。
+ * - `models(provider, model)`、`setModel(input)`：手动给成员换模型（见 `office/member-model.ts`）。
+ * - `solo(ids, known)`：共享办公室的单智能体（浏览器按会话列表选好入选者，这里只处理传入的几个，
+ *   按存储版本缓存摘要）。带 etag，同上。
+ * - `leads(ids, known)`：老板办公室的组长（浏览器按会话列表挑出 24 小时内活跃的团队，这里只处理
+ *   传入的组长及其组员，摘要按存储版本缓存），给出判定「汇报 / 出错 / 等组员」所需的事实。带 etag。
+ *
+ * 参数、返回值与错误码见 `office/remote-types.ts`。另有 HTTP 路由
+ * `GET /dsh-config/office/scene.js`：按需加载的 three.js 体素场景（ESM，浏览器动态 import），
+ * 带 ETag（文件修改时间），浏览器协商缓存；重建后刷新即可生效。
  */
 
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
@@ -24,6 +25,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@deepseek-ai/cordis";
 import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import {
   assembleSnapshot,
   digestSession,
@@ -32,29 +34,33 @@ import {
   type SessionDigest,
 } from "./office/derive.ts";
 import { ROLE_LABEL, TIER_LABEL, VENDOR_LABEL, vendorOf } from "./office/classify.ts";
-import { registerMemberModelRoutes } from "./office/member-model.ts";
-import type { OfficeMember, OfficeSnapshot, RoleKind, Tier, Vendor } from "./office/types.ts";
+import { createMemberModel } from "./office/member-model.ts";
+import type {
+  LeadFacts,
+  LeadsResult,
+  ModelsResult,
+  ModelSelection,
+  OfficeOverride as Override,
+  OfficeTeam,
+  OverrideInput,
+  SetModelInput,
+  SnapshotResult,
+  SoloResult,
+} from "./office/remote-types.ts";
+import type { OfficeMember, OfficeSnapshot } from "./office/types.ts";
+import { NS } from "./remote/contribution.ts";
+import { ownerOnly } from "./remote/owner.ts";
 
 export const name = "dsh-config-agent-office";
 export const inject = ["sessions", "webServer", "sessionPersistence"];
 
-const ROUTE = "/dsh-config/office";
 const SCENE_ROUTE = "/dsh-config/office/scene.js";
-const OVERRIDE_ROUTE = "/dsh-config/office/override";
-const TEAMS_ROUTE = "/dsh-config/office/teams";
-const SOLO_ROUTE = "/dsh-config/office/solo";
-const LEADS_ROUTE = "/dsh-config/office/leads";
 /** 老板办公室一次最多处理的组长数。 */
 const LEADS_LIMIT = 24;
 /** 共享办公室一次最多处理的会话数（浏览器端截断到 24 人，这里留余量）。 */
 const SOLO_LIMIT = 40;
-
-/** 成员的手动指定；字段缺省 = 自动识别。 */
-interface Override {
-  role?: RoleKind;
-  vendor?: Vendor;
-  tier?: Tier;
-}
+/** 会话 id 的长度上限。 */
+const ID_MAX = 200;
 
 function overridesFile(): string {
   return join(process.env.DSH_HOME?.trim() || join(homedir(), ".dsh"), "dsh-config", "office-overrides.json");
@@ -80,8 +86,6 @@ export function applyOverrides(snapshot: OfficeSnapshot, overrides: Readonly<Rec
     }),
   };
 }
-const HEADER = "x-dsh-config";
-const HEADER_VALUE = "agent-office";
 
 /** 宿主内存中的会话（只用到这几个成员）。 */
 interface LiveSession {
@@ -119,19 +123,95 @@ interface CachedDigest {
   readonly subagent?: boolean | undefined;
 }
 
-function respondJson(
-  response: import("node:http").ServerResponse,
-  status: number,
-  payload: unknown,
-  etag?: string,
-): void {
-  response.writeHead(status, {
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-    "x-content-type-options": "nosniff",
-    ...(etag === undefined ? {} : { etag }),
-  });
-  response.end(JSON.stringify(payload));
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    [NS.office]: OfficeRemote;
+  }
+}
+
+/** OfficeRemote 背后的实现（apply 里组装；参数来自线上，各自校验）。 */
+export interface OfficeBackend {
+  snapshot(lead: unknown, known: unknown): Promise<SnapshotResult>;
+  teams(): Promise<{ teams: OfficeTeam[] }>;
+  solo(ids: unknown, known: unknown): Promise<SoloResult>;
+  leads(ids: unknown, known: unknown): Promise<LeadsResult>;
+  setOverride(input: unknown): Promise<{ override: Override | null }>;
+  models(provider: unknown, model: unknown): Promise<ModelsResult>;
+  setModel(input: unknown): Promise<{ selected: ModelSelection }>;
+}
+
+/**
+ * 办公室的 Remote 服务 `dshOffice`，只给本机所有者。参数名与 `remote/contribution.ts` 登记的一致
+ * （网关从源码推断），浏览器侧类型见 `office/remote-types.ts` 的 OfficeRemoteApi。
+ */
+export class OfficeRemote extends TypertRemoteService {
+  constructor(
+    ctx: Context,
+    private readonly backend: OfficeBackend,
+  ) {
+    super(ctx, NS.office);
+  }
+
+  @Remote
+  async snapshot(lead: string, known: string | null, signal: AbortSignal): Promise<SnapshotResult> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.snapshot(lead, known);
+  }
+
+  @Remote
+  async teams(signal: AbortSignal): Promise<{ teams: OfficeTeam[] }> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.teams();
+  }
+
+  @Remote
+  async solo(ids: readonly string[], known: string | null, signal: AbortSignal): Promise<SoloResult> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.solo(ids, known);
+  }
+
+  @Remote
+  async leads(ids: readonly string[], known: string | null, signal: AbortSignal): Promise<LeadsResult> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.leads(ids, known);
+  }
+
+  @Remote
+  async setOverride(input: OverrideInput, signal: AbortSignal): Promise<{ override: Override | null }> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.setOverride(input);
+  }
+
+  @Remote
+  async models(provider: string | null, model: string | null, signal: AbortSignal): Promise<ModelsResult> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.models(provider, model);
+  }
+
+  @Remote
+  async setModel(input: SetModelInput, signal: AbortSignal): Promise<{ selected: ModelSelection }> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.backend.setModel(input);
+  }
+}
+
+/** 合法的会话 id（非空字符串，不超过 {@link ID_MAX}）。 */
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= ID_MAX;
+}
+
+/** 浏览器传来的 id 列表：去空白、去重、丢掉不合法的，截到 limit 个。 */
+function idList(value: unknown, limit: number): string[] {
+  if (!Array.isArray(value)) throw new RemoteError("dshOffice/bad-request", "ids 应为字符串数组", {});
+  const ids = value.flatMap((id) => (typeof id === "string" ? [id.trim()] : [])).filter(isId);
+  return [...new Set(ids)].slice(0, limit);
 }
 
 export function apply(ctx: Context): void {
@@ -278,82 +358,44 @@ export function apply(ctx: Context): void {
     };
   }
 
-  const route: WebRoute = {
-    kind: "exact",
-    path: ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      const leadId = new URL(request.url ?? "/", "http://x").searchParams.get("lead");
-      if (leadId === null || leadId.length === 0 || leadId.length > 200) {
-        respondJson(response, 400, { ok: false, error: "缺少 lead 参数" });
-        return;
-      }
-      try {
-        const result = await snapshot(leadId);
-        if (result === undefined) {
-          respondJson(response, 404, { ok: false, error: "找不到该会话" });
-          return;
-        }
-        if (request.headers["if-none-match"] === result.etag) {
-          response.writeHead(304, { etag: result.etag }).end();
-          return;
-        }
-        respondJson(response, 200, { ok: true, snapshot: result.build() }, result.etag);
-      } catch (error) {
-        logger.warn("生成办公室快照失败：%s", String(error));
-        respondJson(response, 500, { ok: false, error: String(error) });
-      }
-    },
+  const memberModel = createMemberModel(ctx);
+
+  /** 带日志的失败：业务拒绝（Remote 错误）原样抛出，其余记一笔再抛。 */
+  const logged = async <T>(label: string, run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof RemoteError)) logger.warn("%s失败：%s", label, String(error));
+      throw error;
+    }
   };
 
-  /**
-   * 团队列表：有子会话的顶层会话才可能是 Lead；读其日志（按存储版本缓存摘要），
-   * 名册非空的就是一个团队。
-   */
-  const teamsRoute: WebRoute = {
-    kind: "exact",
-    path: TEAMS_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      try {
+  const backend: OfficeBackend = {
+    snapshot: (lead, known) =>
+      logged("生成办公室快照", async () => {
+        if (!isId(lead)) throw new RemoteError("dshOffice/bad-request", "缺少 lead 参数", {});
+        const result = await snapshot(lead);
+        if (result === undefined) throw new RemoteError("dshOffice/not-found", "找不到该会话", {});
+        if (known === result.etag) return { notModified: true, etag: result.etag };
+        return { notModified: false, etag: result.etag, snapshot: result.build() };
+      }),
+
+    /**
+     * 团队列表：有子会话的顶层会话才可能是 Lead；读其日志（按存储版本缓存摘要），
+     * 名册非空的就是一个团队。
+     */
+    teams: () =>
+      logged("列出团队", async () => {
         const stored = await persistence.list();
         const parents = new Set<string>();
         for (const { header } of stored)
           if (header.origin === "subagent" && header.parentSession !== undefined) parents.add(header.parentSession);
-        const teams: {
-          leadId: string;
-          title?: string | undefined;
-          cwd?: string | undefined;
-          members: number;
-          /** 名册：正式组员的会话 id（不在名册里的子会话是临时派的子代理）。 */
-          memberIds: string[];
-          /** 单位 → 厂商（编队头像用）：组长取自身摘要，组员只取已缓存的摘要（不为此多读）。 */
-          vendors: Record<string, Vendor>;
-          lastActiveAt?: number | undefined;
-          /** 组建时间：最早一名成员的加入时间（同文件夹多个团队时按它排「第 N 队」）。 */
-          formedAt: number;
-        }[] = [];
+        const teams: OfficeTeam[] = [];
         await Promise.all(
           [...parents].map(async (id) => {
             const result = await digestOf(id, undefined);
             if (result === undefined || result.digest.team.length === 0) return;
-            const memberTimes = await Promise.all(
-              result.digest.team.map(async (m) => cache.get(m.id)?.digest.lastActiveAt ?? m.at),
-            );
+            const memberTimes = result.digest.team.map((m) => cache.get(m.id)?.digest.lastActiveAt ?? m.at);
             teams.push({
               leadId: id,
               title: result.digest.title,
@@ -374,56 +416,28 @@ export function apply(ctx: Context): void {
         );
         // 一个文件夹可以同时有多个团队（各开各的会话），全部列出、互不取代。
         teams.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
-        respondJson(response, 200, { ok: true, teams });
-      } catch (error) {
-        logger.warn("列出团队失败：%s", String(error));
-        respondJson(response, 500, { ok: false, error: String(error) });
-      }
-    },
-  };
+        return { teams };
+      }),
 
-  const overrideRoute: WebRoute = {
-    kind: "exact",
-    path: OVERRIDE_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "POST") {
-        response.writeHead(405).end();
-        return;
-      }
-      let body = "";
-      for await (const chunk of request) {
-        body += String(chunk);
-        if (body.length > 4096) {
-          response.writeHead(413).end();
-          return;
-        }
-      }
-      let input: { member?: unknown; role?: unknown; vendor?: unknown; tier?: unknown };
-      try {
-        input = JSON.parse(body) as typeof input;
-      } catch {
-        respondJson(response, 400, { ok: false, error: "请求体不是 JSON" });
-        return;
-      }
-      const member = typeof input.member === "string" ? input.member : "";
-      if (member.length === 0 || member.length > 200) {
-        respondJson(response, 400, { ok: false, error: "缺少 member" });
-        return;
-      }
+    setOverride: async (input) => {
+      const value = (input !== null && typeof input === "object" ? input : {}) as {
+        member?: unknown;
+        role?: unknown;
+        vendor?: unknown;
+        tier?: unknown;
+      };
+      const member = value.member;
+      if (!isId(member)) throw new RemoteError("dshOffice/bad-request", "缺少 member", {});
       // null = 恢复自动；undefined = 不改
-      const pick = <T extends string>(value: unknown, allowed: Record<T, string>): T | null | undefined => {
-        if (value === undefined) return undefined;
-        if (value === null) return null;
-        return typeof value === "string" && value in allowed ? (value as T) : undefined;
+      const pick = <T extends string>(field: unknown, allowed: Record<T, string>): T | null | undefined => {
+        if (field === undefined) return undefined;
+        if (field === null) return null;
+        return typeof field === "string" && field in allowed ? (field as T) : undefined;
       };
       const next: Override = { ...overrides[member] };
-      const role = pick(input.role, ROLE_LABEL);
-      const vendor = pick(input.vendor, VENDOR_LABEL);
-      const tier = pick(input.tier, TIER_LABEL);
+      const role = pick(value.role, ROLE_LABEL);
+      const vendor = pick(value.vendor, VENDOR_LABEL);
+      const tier = pick(value.tier, TIER_LABEL);
       if (role === null) delete next.role;
       else if (role !== undefined) next.role = role;
       if (vendor === null) delete next.vendor;
@@ -435,41 +449,22 @@ export function apply(ctx: Context): void {
       else overrides[member] = next;
       overridesVersion += 1;
       await saveOverrides();
-      respondJson(response, 200, { ok: true, override: overrides[member] ?? null });
+      return { override: overrides[member] ?? null };
     },
-  };
 
-  /**
-   * 共享办公室：入选的单智能体由浏览器从原生会话列表筛好（顶层、非团队、在跑或 24 小时内活跃），
-   * 这里只给每个人补模型、当前动作、最近一轮——不枚举会话，不做全量扫描。
-   */
-  const soloRoute: WebRoute = {
-    kind: "exact",
-    path: SOLO_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      const raw = new URL(request.url ?? "/", "http://x").searchParams.get("ids") ?? "";
-      const ids = [...new Set(raw.split(",").map((id) => id.trim()).filter((id) => id.length > 0 && id.length <= 200))].slice(
-        0,
-        SOLO_LIMIT,
-      );
-      try {
+    /**
+     * 共享办公室：入选的单智能体由浏览器从原生会话列表筛好（顶层、非团队、在跑或 24 小时内活跃），
+     * 这里只给每个人补模型、当前动作、最近一轮——不枚举会话，不做全量扫描。
+     */
+    solo: (rawIds, known) =>
+      logged("生成共享办公室", async () => {
+        const ids = idList(rawIds, SOLO_LIMIT);
         const results = await Promise.all(ids.map(async (id) => ({ id, result: await digestOf(id, undefined) })));
         const delegating = await delegatingUnits(new Set(ids));
         await overridesLoaded;
         const keys = results.map(({ id, result }) => `${id}=${result?.key ?? "-"}${result?.loaded === true ? "+" : ""}`);
         const etag = `"${hash(`solo|${keys.join("|")}|d${[...delegating].sort().join(",")}|o${overridesVersion}`)}"`;
-        if (request.headers["if-none-match"] === etag) {
-          response.writeHead(304, { etag }).end();
-          return;
-        }
+        if (known === etag) return { notModified: true, etag };
         const members = results.flatMap(({ id, result }) => {
           // 子代理不是单智能体：不入座、不来老板办公室（浏览器端判定兜不住父会话不在列表里的情况）
           if (result === undefined || result.subagent === true) return [];
@@ -489,41 +484,20 @@ export function apply(ctx: Context): void {
           tasks: [],
           taskSource: "none",
         };
-        respondJson(
-          response,
-          200,
-          { ok: true, members: applyOverrides(snapshot, overrides).members.map((m) => withDelegating(m, delegating)) },
+        return {
+          notModified: false,
           etag,
-        );
-      } catch (error) {
-        logger.warn("生成共享办公室失败：%s", String(error));
-        respondJson(response, 500, { ok: false, error: String(error) });
-      }
-    },
-  };
+          members: applyOverrides(snapshot, overrides).members.map((m) => withDelegating(m, delegating)),
+        };
+      }),
 
-  /**
-   * 老板办公室：入选的组长由浏览器从原生会话列表挑好（24 小时内团队有活动），这里只为它们
-   * 读组长与组员的摘要（已加载读内存，未加载按存储版本缓存），给出判定所需的事实——不枚举会话。
-   */
-  const leadsRoute: WebRoute = {
-    kind: "exact",
-    path: LEADS_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      const raw = new URL(request.url ?? "/", "http://x").searchParams.get("ids") ?? "";
-      const ids = [...new Set(raw.split(",").map((id) => id.trim()).filter((id) => id.length > 0 && id.length <= 200))].slice(
-        0,
-        LEADS_LIMIT,
-      );
-      try {
+    /**
+     * 老板办公室：入选的组长由浏览器从原生会话列表挑好（24 小时内团队有活动），这里只为它们
+     * 读组长与组员的摘要（已加载读内存，未加载按存储版本缓存），给出判定所需的事实——不枚举会话。
+     */
+    leads: (rawIds, known) =>
+      logged("生成老板办公室", async () => {
+        const ids = idList(rawIds, LEADS_LIMIT);
         const results = await Promise.all(
           ids.map(async (id) => {
             const lead = await digestOf(id, undefined);
@@ -545,11 +519,8 @@ export function apply(ctx: Context): void {
               .join(",")}`,
         );
         const etag = `"${hash(`leads|${keys.join("|")}|d${[...delegating].sort().join(",")}|o${overridesVersion}`)}"`;
-        if (request.headers["if-none-match"] === etag) {
-          response.writeHead(304, { etag }).end();
-          return;
-        }
-        const leads = results.flatMap(({ id, lead, members }) => {
+        if (known === etag) return { notModified: true, etag };
+        const leads = results.flatMap(({ id, lead, members }): LeadFacts[] => {
           if (lead === undefined) return [];
           const title = lead.digest.title;
           const member = memberFromDigest(
@@ -579,13 +550,13 @@ export function apply(ctx: Context): void {
             },
           ];
         });
-        respondJson(response, 200, { ok: true, leads }, etag);
-      } catch (error) {
-        logger.warn("生成老板办公室失败：%s", String(error));
-        respondJson(response, 500, { ok: false, error: String(error) });
-      }
-    },
+        return { notModified: false, etag, leads };
+      }),
+
+    models: (provider, model) => logged("读取模型列表", () => memberModel.models(provider, model)),
+    setModel: (input) => logged("给成员换模型", () => memberModel.setModel(input)),
   };
+  new OfficeRemote(ctx, backend);
 
   const sceneFile = fileURLToPath(new URL("./office-scene.js", import.meta.url));
   const sceneRoute: WebRoute = {
@@ -619,13 +590,7 @@ export function apply(ctx: Context): void {
     },
   };
 
-  ctx.effect(() => ctx.webServer.register(route), "dsh-config: agent office API");
   ctx.effect(() => ctx.webServer.register(sceneRoute), "dsh-config: agent office scene");
-  ctx.effect(() => ctx.webServer.register(overrideRoute), "dsh-config: agent office overrides");
-  ctx.effect(() => ctx.webServer.register(teamsRoute), "dsh-config: agent office teams");
-  ctx.effect(() => ctx.webServer.register(soloRoute), "dsh-config: agent office solo");
-  ctx.effect(() => ctx.webServer.register(leadsRoute), "dsh-config: agent office leads");
-  registerMemberModelRoutes(ctx, logger);
 }
 
 /** FNV-1a，用于 ETag。 */

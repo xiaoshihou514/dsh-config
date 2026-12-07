@@ -6,6 +6,7 @@
  * 快捷键读用户的 kitty `map` 配置，在 xterm 的按键钩子里按多键序列匹配。
  */
 
+import { paneTransport } from "./transport.ts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   activeTab,
@@ -301,6 +302,7 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
       view
         .createPane({
           element: entry.el,
+          transport: paneTransport,
           sessionId,
           paneId: id,
           inheritFrom: inherit.current.get(id),

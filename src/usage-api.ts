@@ -26,6 +26,7 @@ import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typer
 import { Changes } from "./remote/changes.ts";
 import { NS } from "./remote/contribution.ts";
 import { ownerOnly } from "./remote/owner.ts";
+import { plain } from "./remote/json.ts";
 import { copilotAuthFile } from "./copilot-auth.ts";
 import { fetchAgyQuota, fetchClaudeCodeQuota } from "./usage-cli-quota.ts";
 import { cliProject, emptyImportState, normalizeImportState, scanAgy, scanClaudeCode, type CliUsage, type ImportState } from "./usage-cli.ts";
@@ -1154,7 +1155,7 @@ export class UsageRemote extends TypertRemoteService {
     signal.throwIfAborted();
     ownerOnly(this.ctx);
     if (!PROVIDER_KINDS.includes(kind)) throw new RemoteError("dshUsage/unknown-provider", `未知的供应商：${String(kind)}`, {});
-    return this.source.provider(kind);
+    return plain(await this.source.provider(kind));
   }
 }
 

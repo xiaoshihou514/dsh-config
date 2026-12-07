@@ -13,6 +13,8 @@ import { UsageDialog } from "../UsageTrigger.tsx";
 import { ROLE_COLOR, ROLE_LABEL, TIER_LABEL, VENDOR_LABEL } from "../../office/classify.ts";
 import type { OfficeInteraction, OfficeMember, OfficeSnapshot, RoleKind, Tier, Vendor } from "../../office/types.ts";
 import { USER_ID } from "../../office/types.ts";
+import type { CatalogGroup, OfficeTeam } from "../../office/remote-types.ts";
+import { officeApi, unwrap } from "./api.ts";
 import { currentSession, getOffice, setOffice, useOffice } from "./store.ts";
 import { CSS } from "./styles.ts";
 import { useSoloPick, useSoloSnapshot } from "./shared.ts";
@@ -247,19 +249,8 @@ function FullscreenIcon({ exit, size = 14 }: { exit: boolean; size?: number }) {
 
 // ---------------------------------------------------------------- 数据
 
-interface TeamEntry {
-  readonly leadId: string;
-  readonly title?: string;
-  readonly cwd?: string;
-  readonly members: number;
-  /** 名册：正式组员（不在名册里的子会话是子代理，不单独显示）。 */
-  readonly memberIds?: readonly string[];
-  /** 单位 → 厂商（组长与已读过摘要的组员）。 */
-  readonly vendors?: Readonly<Record<string, Vendor>>;
-  readonly lastActiveAt?: number;
-  /** 组建时间（同一文件夹多个团队时按它排「第 N 队」）。 */
-  readonly formedAt?: number;
-}
+/** 一个团队（宿主 `dshOffice.teams` 的一项）。 */
+type TeamEntry = OfficeTeam;
 
 /**
  * 团队显示名：项目名；同一文件夹里有多个团队时后面带区分名（组长会话标题或「第 N 队」）。
@@ -358,12 +349,9 @@ function useTeams(): { teams: TeamEntry[] | null; error: string | null; reload: 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       try {
-        const response = await fetch("/dsh-config/office/teams", { headers: { "x-dsh-config": "agent-office" }, cache: "no-store" });
-        if (response.status === 404) throw new Error("团队列表接口未就绪（重启 dsh web 后可用）");
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const body = (await response.json()) as { teams?: TeamEntry[] };
+        const { teams: fresh } = unwrap(await officeApi().teams());
         if (!stopped) {
-          setTeams(body.teams ?? []);
+          setTeams([...fresh]);
           setError(null);
         }
       } catch (reason) {
@@ -644,29 +632,25 @@ function Office({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const response = await fetch(`/dsh-config/office?lead=${encodeURIComponent(leadId)}`, {
-          headers: { "x-dsh-config": "agent-office", ...(etag ? { "if-none-match": etag } : {}) },
-          cache: "no-store",
-        });
-        missing = response.status === 404 ? missing + 1 : 0;
+        const result = await officeApi().snapshot(leadId, etag || null);
+        missing = !result.ok && result.error.code === "dshOffice/not-found" ? missing + 1 : 0;
         // 记住的组长会话被删了：连续几次找不到就忘掉它，回到默认选择（刚建的会话可能晚一点落盘）
         if (missing >= 3 && getOffice().lead === leadId) {
           missing = 0;
           setOffice({ lead: null });
         }
-        if (response.status === 200) {
-          etag = response.headers.get("etag") ?? "";
-          const body = (await response.json()) as { snapshot?: OfficeSnapshot };
-          if (!stopped && body.snapshot) {
-            setSnapshot(body.snapshot);
+        if (!result.ok) {
+          if (!stopped) setError(result.error.message);
+        } else if (!result.value.notModified) {
+          etag = result.value.etag;
+          const fresh = result.value.snapshot;
+          if (!stopped) {
+            setSnapshot(fresh);
             setError(null);
           }
-        } else if (response.status !== 304) {
-          const body = (await response.json().catch(() => ({}))) as { error?: string };
-          if (!stopped) setError(body.error ?? `HTTP ${response.status}`);
         }
       } catch (reason) {
-        if (!stopped) setError(String(reason));
+        if (!stopped) setError(reason instanceof Error ? reason.message : String(reason));
       }
       if (!stopped) timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
     };
@@ -1003,11 +987,8 @@ function Office({
               onFocus={() => scene.current?.focus(member.id)}
               onOpen={() => openChat(member.id)}
               onOverride={async (patch) => {
-                await fetch("/dsh-config/office/override", {
-                  method: "POST",
-                  headers: { "x-dsh-config": "agent-office", "content-type": "application/json" },
-                  body: JSON.stringify({ member: member.id, ...patch }),
-                });
+                const result = await officeApi().setOverride({ member: member.id, ...patch });
+                if (!result.ok) console.warn("[dsh-config] 保存成员指定失败：", result.error.message);
                 pollNow.current();
               }}
               onModelChanged={() => pollNow.current()}
@@ -2124,15 +2105,6 @@ function Pick<T extends string>({
 
 // ---------------------------------------------------------------- 成员模型
 
-interface CatalogGroup {
-  readonly provider: string;
-  readonly name: string;
-  readonly models: readonly { id: string; name: string }[];
-  readonly error?: string;
-}
-
-const officeHeaders = { "x-dsh-config": "agent-office" } as const;
-
 /** 关掉：点外面。 */
 function useDismiss(open: boolean, close: () => void) {
   const ref = useRef<HTMLDivElement>(null);
@@ -2164,21 +2136,25 @@ function ModelPicks({ member, onChanged }: { member: OfficeMember; onChanged: ()
 
   useEffect(() => {
     if (open !== "model" || groups !== null) return;
-    fetch("/dsh-config/office/models", { headers: officeHeaders, cache: "no-store" })
-      .then((r) => r.json() as Promise<{ ok: boolean; groups?: CatalogGroup[]; error?: string }>)
-      .then((body) => (body.ok ? setGroups(body.groups ?? []) : setFailure(body.error ?? "读取模型列表失败")))
-      .catch((reason) => setFailure(String(reason)));
+    Promise.resolve()
+      .then(() => officeApi().models(null, null))
+      .then((result) => {
+        if (!result.ok) setFailure(result.error.message);
+        else setGroups("groups" in result.value ? [...result.value.groups] : []);
+      })
+      .catch((reason) => setFailure(reason instanceof Error ? reason.message : String(reason)));
   }, [open, groups]);
 
   useEffect(() => {
     setEfforts(null);
     if (provider === undefined || model === undefined) return;
     let stale = false;
-    const params = new URLSearchParams({ provider, model });
-    fetch(`/dsh-config/office/models?${params}`, { headers: officeHeaders, cache: "no-store" })
-      .then((r) => r.json() as Promise<{ ok: boolean; efforts?: { id: string; name: string }[]; defaultEffort?: string }>)
-      .then((body) => {
-        if (!stale && body.ok) setEfforts({ list: body.efforts ?? [], ...(body.defaultEffort ? { fallback: body.defaultEffort } : {}) });
+    Promise.resolve()
+      .then(() => officeApi().models(provider, model))
+      .then((result) => {
+        if (stale || !result.ok || !("efforts" in result.value)) return;
+        const { efforts: list, defaultEffort } = result.value;
+        setEfforts({ list: [...list], ...(defaultEffort ? { fallback: defaultEffort } : {}) });
       })
       .catch(() => {});
     return () => {
@@ -2191,16 +2167,11 @@ function ModelPicks({ member, onChanged }: { member: OfficeMember; onChanged: ()
     setBusy(true);
     setFailure(null);
     try {
-      const response = await fetch("/dsh-config/office/model", {
-        method: "POST",
-        headers: { ...officeHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ member: member.id, ...next }),
-      });
-      const body = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!response.ok || body.ok !== true) setFailure(body.error ?? `HTTP ${response.status}`);
+      const result = await officeApi().setModel({ member: member.id, ...next });
+      if (!result.ok) setFailure(result.error.message);
       onChanged();
     } catch (reason) {
-      setFailure(String(reason));
+      setFailure(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
     }

@@ -2,8 +2,8 @@
  * 终端窗格视图（浏览器 ESM，按需加载，不进主 client bundle）。
  *
  * 不依赖 React：主 bundle 里的终端工作区（client/terminal/）给每个窗格一个 DOM 元素，
- * 本模块在上面开一个 xterm，连宿主的 `/dsh-config/terminal/ws`。断线自动重连，重连后
- * 宿主先发整屏快照，所以窗格元素在页面里挪位置、刷新页面都不丢内容。
+ * 本模块在上面开一个 xterm，经主 bundle 给的数据通道（Remote 双工流）接上宿主的窗格。断线自动
+ * 重连，重连后宿主先发整屏快照，所以窗格元素在页面里挪位置、刷新页面都不丢内容。
  */
 
 import { Terminal, type ITheme } from "@xterm/xterm";
@@ -15,8 +15,18 @@ import xtermCss from "virtual:xterm-css";
 import type { TerminalAppearance } from "../terminal/kitty-config.ts";
 import type { ClientMessage, ServerMessage } from "../terminal/protocol.ts";
 
+/** 窗格数据通道（由主 bundle 经 Remote 实现，见 client/terminal/transport.ts）。 */
+export interface PaneTransport {
+  open(
+    params: { sessionId: string; paneId: string; from: string | null; cols: number; rows: number },
+    onMessage: (message: ServerMessage) => void,
+    onFatal: (reason: string) => void,
+  ): { send(message: ClientMessage): void; close(): void };
+}
+
 export interface PaneOptions {
   readonly element: HTMLElement;
+  readonly transport: PaneTransport;
   readonly sessionId: string;
   readonly paneId: string;
   /** 新窗格从哪个窗格继承当前目录（只在第一次连接时带）。 */
@@ -56,11 +66,6 @@ export function installStyles(): void {
 .dsct-xterm .xterm-viewport { scrollbar-width: thin; }
 `;
   document.head.append(style);
-}
-
-function wsUrl(params: Record<string, string>): string {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/dsh-config/terminal/ws?${new URLSearchParams(params).toString()}`;
 }
 
 async function fontsReady(family: string, size: number): Promise<void> {
@@ -132,15 +137,12 @@ export async function createPane(options: PaneOptions): Promise<PaneHandle> {
   term.textarea?.addEventListener("focus", () => options.onFocus());
   term.onTitleChange((title) => options.onTitle(title));
 
-  let socket: WebSocket | undefined;
   let disposed = false;
   let exited = false;
-  let firstConnect = true;
-  let retry = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let channel: { send(message: ClientMessage): void; close(): void } | undefined;
 
   const sendMessage = (message: ClientMessage): void => {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    channel?.send(message);
   };
 
   let hidden = true;
@@ -165,48 +167,28 @@ export async function createPane(options: PaneOptions): Promise<PaneHandle> {
   };
 
   const connect = (): void => {
-    if (disposed || exited) return;
     doFit();
-    const params: Record<string, string> = {
-      session: options.sessionId,
-      pane: options.paneId,
-      cols: String(term.cols),
-      rows: String(term.rows),
-    };
-    if (firstConnect && options.inheritFrom !== undefined) params["from"] = options.inheritFrom;
-    firstConnect = false;
-    const ws = new WebSocket(wsUrl(params));
-    socket = ws;
-    ws.onmessage = (event) => {
-      let message: ServerMessage;
-      try {
-        message = JSON.parse(String(event.data)) as ServerMessage;
-      } catch {
-        return;
-      }
-      if (message.t === "o") term.write(message.d);
-      else if (message.t === "snap") {
-        retry = 0;
-        term.reset();
-        if (message.cols !== term.cols || message.rows !== term.rows) term.resize(message.cols, message.rows);
-        term.write(message.data, () => doFit());
-      } else if (message.t === "exit") {
-        exited = true;
-        options.onExit();
-      } else if (message.t === "err") {
-        term.write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
-      }
-    };
-    ws.onclose = (event) => {
-      if (socket === ws) socket = undefined;
-      if (disposed || exited) return;
-      if (event.code === 4404 || event.code === 4403) {
-        term.write(`\r\n\x1b[31m终端连接被拒绝（${event.reason || event.code}）\x1b[0m\r\n`);
-        return;
-      }
-      retry = Math.min(retry + 1, 6);
-      retryTimer = setTimeout(connect, 250 * 2 ** retry);
-    };
+    channel = options.transport.open(
+      { sessionId: options.sessionId, paneId: options.paneId, from: options.inheritFrom ?? null, cols: term.cols, rows: term.rows },
+      (message) => {
+        if (disposed) return;
+        if (message.t === "o") term.write(message.d);
+        else if (message.t === "snap") {
+          term.reset();
+          if (message.cols !== term.cols || message.rows !== term.rows) term.resize(message.cols, message.rows);
+          term.write(message.data, () => doFit());
+        } else if (message.t === "exit") {
+          if (exited) return;
+          exited = true;
+          options.onExit();
+        } else if (message.t === "err") {
+          term.write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
+        }
+      },
+      (reason) => {
+        if (!disposed) term.write(`\r\n\x1b[31m${reason}\x1b[0m\r\n`);
+      },
+    );
   };
 
   term.onData((data) => sendMessage({ t: "i", d: data }));
@@ -233,10 +215,9 @@ export async function createPane(options: PaneOptions): Promise<PaneHandle> {
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(retryTimer);
       cancelAnimationFrame(frame);
       observer.disconnect();
-      socket?.close(1000, "view closed");
+      channel?.close();
       term.dispose();
       host.remove();
     },
