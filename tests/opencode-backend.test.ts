@@ -116,6 +116,7 @@ describe("opencode 代理", () => {
       | undefined;
     backend.apply({
       effect: (fn: () => unknown) => fn(),
+      logger: () => ({ info: () => undefined }),
       webServer: {
         register: (registered: unknown) => {
           route = registered as typeof route;

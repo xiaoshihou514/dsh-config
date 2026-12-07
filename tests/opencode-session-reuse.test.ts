@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/opencode-backend.ts", () => ({
   ensureBackend: async () => undefined,
+  holdBackend: () => () => undefined,
   backendBaseUrl: () => "http://opencode.test",
   backendAuthHeader: () => "Basic test",
 }));

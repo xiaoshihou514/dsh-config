@@ -17,6 +17,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -103,6 +104,86 @@ export function backendAuthHeader(): string {
 
 let active: { origin: string; port: number } | undefined;
 
+/* ---------------- 按需拉起、闲置回收 ----------------
+ * serve 连同它拉起的插件进程（如 codegraph）常驻要占三四百兆内存，而免费模型不常用：
+ * 只在真正要用时拉起，闲置 IDLE_MS 且没有进行中的请求就结束它，下次用时再拉起
+ * （opencode 的会话存在磁盘上，重新拉起后照样能接着用）。 */
+const IDLE_MS = 15 * 60_000;
+let lastUse = 0;
+let inflight = 0;
+
+/** 标记一次使用（刷新闲置计时）。 */
+export function touchBackend(): void {
+  lastUse = Date.now();
+}
+
+/** 进行中的请求期间不回收；返回释放函数。 */
+export function holdBackend(): () => void {
+  inflight++;
+  touchBackend();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inflight--;
+    touchBackend();
+  };
+}
+
+/** 在 port 上监听的进程 pid（读 /proc/net/tcp* 找 socket inode，再找持有它的进程）。 */
+async function listenerPid(port: number): Promise<number | undefined> {
+  const hex = port.toString(16).toUpperCase().padStart(4, "0");
+  const inodes = new Set<string>();
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    const text = await readFile(table, "utf8").catch(() => "");
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length > 9 && cols[1]?.endsWith(`:${hex}`) && cols[3] === "0A") inodes.add(cols[9]!);
+    }
+  }
+  if (inodes.size === 0) return undefined;
+  for (const entry of await readdir("/proc").catch(() => [] as string[])) {
+    if (!/^\d+$/.test(entry)) continue;
+    const fds = await readdir(`/proc/${entry}/fd`).catch(() => [] as string[]);
+    for (const fd of fds) {
+      const target = await readlink(`/proc/${entry}/fd/${fd}`).catch(() => "");
+      const match = /^socket:\[(\d+)\]$/.exec(target);
+      if (match !== null && inodes.has(match[1]!)) return Number(entry);
+    }
+  }
+  return undefined;
+}
+
+/** 结束当前的 serve（连同它的子进程组）；只结束确认是 `opencode serve` 的进程。 */
+async function stopBackend(): Promise<boolean> {
+  const current = active;
+  if (current === undefined) return false;
+  const pid = await listenerPid(current.port);
+  if (pid === undefined) return false;
+  const cmdline = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
+  if (!cmdline.some((arg) => /opencode/.test(arg)) || !cmdline.includes("serve")) return false;
+  active = undefined;
+  booting = undefined;
+  try {
+    // detached 拉起的 serve 自成进程组：连同插件子进程一起结束
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 闲置检查（apply 里每分钟一次）。 */
+async function reapIdle(log: (message: string) => void): Promise<void> {
+  if (active === undefined || booting === undefined || inflight > 0) return;
+  if (Date.now() - lastUse < IDLE_MS) return;
+  if (await stopBackend()) log(`opencode serve 闲置 ${IDLE_MS / 60_000} 分钟，已结束（下次用时再拉起）`);
+}
+
 /** 当前后端地址；仅可在 `ensureBackend()` 成功之后调用。 */
 export function backendBaseUrl(): string {
   if (active === undefined) throw new Error("opencode backend is not ready");
@@ -143,6 +224,7 @@ let booting: Promise<void> | undefined;
  * 实例，否则从第一个空闲端口拉起。全部失败时抛错，调用方决定如何呈现。
  */
 export function ensureBackend(): Promise<void> {
+  touchBackend();
   booting ??= (async () => {
     for (const port of candidatePorts()) {
       const state = await probe(port);
@@ -268,9 +350,12 @@ export function apply(ctx: Context): void {
         kind: "prefix",
         path: ROUTE,
         handler: async (request, response) => {
+          const release = holdBackend();
+          response.on("close", release);
           try {
             await ensureBackend();
           } catch {
+            release();
             response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
             response.end("opencode backend unavailable");
             return;
@@ -280,5 +365,20 @@ export function apply(ctx: Context): void {
       }),
     "dsh-config: opencode backend proxy",
   );
-  void ensureBackend().catch(() => undefined);
+  // 不再启动时就拉起 serve；但之前（上一个模块实例或上次 DSH）拉起的还在跑的话，认领它，
+  // 让闲置回收能管到它
+  void (async () => {
+    if (active !== undefined) return;
+    for (const port of candidatePorts()) {
+      if ((await probe(port)) === "ready") {
+        active = { origin: origin(port), port };
+        booting = Promise.resolve();
+        touchBackend();
+        return;
+      }
+    }
+  })();
+  const logger = ctx.logger("dsh-config-opencode-backend");
+  const timer = setInterval(() => void reapIdle((message) => logger.info(message)), 60_000);
+  ctx.effect(() => () => clearInterval(timer), "dsh-config: opencode idle reaper");
 }

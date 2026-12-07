@@ -43,6 +43,7 @@ import {
   backendAuthHeader,
   backendBaseUrl,
   ensureBackend,
+  holdBackend,
 } from "./opencode-backend.ts";
 import {
   createOpencodeActivity,
@@ -290,18 +291,18 @@ async function refreshModels(): Promise<void> {
   }
 }
 
-let bootstrap: Promise<void> | undefined;
+let modelsRefreshed = false;
 
-/** 后台确保 serve 可用并刷新模型清单（进程级单例）。 */
-function bootstrapBackend(): Promise<void> {
-  bootstrap ??= (async () => {
-    await ensureBackend();
+/**
+ * 确保 serve 可用（按需拉起；闲置被回收后会重新拉起），第一次可用时刷新模型清单。
+ * opencode 未安装等失败照样抛给调用方。
+ */
+async function bootstrapBackend(): Promise<void> {
+  await ensureBackend();
+  if (!modelsRefreshed) {
+    modelsRefreshed = true;
     await refreshModels();
-  })().catch((error: unknown) => {
-    // opencode 未安装等：保留兜底清单，请求阶段再报错。
-    console.error("[dsh-config] opencode bootstrap failed:", error);
-  });
-  return bootstrap;
+  }
 }
 
 function textOf(message: GenerateOptions["messages"][number]): string {
@@ -889,7 +890,17 @@ class OpencodeServeAdapter extends LlmAdapter {
     yield { type: "finish", reason: { kind: "stop" } };
   }
 
+  /** 生成期间占住 serve，不让闲置回收把它结束。 */
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const release = holdBackend();
+    try {
+      yield* this.streamInner(options);
+    } finally {
+      release();
+    }
+  }
+
+  private async *streamInner(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (options.purpose !== undefined) {
       yield* this.auxiliaryStream(options);
       return;
@@ -1194,6 +1205,6 @@ export function apply(ctx: Context, config: OpencodeConfig = {}): void {
   });
   rotator = createClashRotator(options);
   limitRetries = Math.max(0, Math.trunc(config.limitRetries ?? 3));
+  // 不在这里拉起 serve：选中免费模型真正发请求时才拉起（见 bootstrapBackend）
   ctx.llm.registerAdapter([PROVIDER], new OpencodeServeAdapter(ctx, rotator));
-  void bootstrapBackend();
 }

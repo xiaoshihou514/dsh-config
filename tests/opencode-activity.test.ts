@@ -15,6 +15,7 @@ import {
 
 vi.mock("../src/opencode-backend.ts", () => ({
   ensureBackend: async () => undefined,
+  holdBackend: () => () => undefined,
   backendBaseUrl: () => "http://opencode.test",
   backendAuthHeader: () => "Basic test",
 }));

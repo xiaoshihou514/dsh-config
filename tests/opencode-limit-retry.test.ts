@@ -8,6 +8,7 @@ import type { ClashRotator } from "../src/clash.ts";
 
 vi.mock("../src/opencode-backend.ts", () => ({
   ensureBackend: async () => undefined,
+  holdBackend: () => () => undefined,
   backendBaseUrl: () => "http://opencode.test",
   backendAuthHeader: () => "Basic test",
 }));
