@@ -1,26 +1,21 @@
 import { useEffect, useState } from "react";
 import { IconChevronDownOutline14 } from "./icons.tsx";
-
-const HEADER = { "x-dsh-config": "inject-once" };
+import { remoteApi } from "./remote.ts";
+import { NS } from "../remote/contribution.ts";
 
 async function loadPrompt(): Promise<string> {
-  const response = await fetch("/dsh-config/inject-once", {
-    headers: HEADER,
-  });
-  const body = (await response.json()) as { ok?: boolean; prompt?: string };
-  if (!response.ok || body.ok !== true || typeof body.prompt !== "string")
-    throw new Error("读取备忘录失败");
-  return body.prompt;
+  const api = remoteApi(NS.memo);
+  if (api === undefined) throw new Error("备忘录服务未加载");
+  const result = await api.dshMemo.read();
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
 }
 
 async function savePrompt(prompt: string): Promise<void> {
-  const response = await fetch("/dsh-config/inject-once", {
-    method: "PUT",
-    headers: { ...HEADER, "content-type": "application/json" },
-    body: JSON.stringify({ prompt }),
-  });
-  const body = (await response.json()) as { ok?: boolean };
-  if (!response.ok || body.ok !== true) throw new Error("保存备忘录失败");
+  const api = remoteApi(NS.memo);
+  if (api === undefined) throw new Error("备忘录服务未加载");
+  const result = await api.dshMemo.write(prompt);
+  if (!result.ok) throw new Error(result.error.message);
 }
 
 /** 行摘要（插件管理器行详情页的描述兜底）。 */

@@ -17,6 +17,9 @@ import {
   IconSparkle16,
 } from "./icons.tsx";
 import { modelGroupKey } from "../usage-models.ts";
+import { NS } from "../remote/contribution.ts";
+import type { ProviderKind } from "../usage-api.ts";
+import { remoteApi, subscribe } from "./remote.ts";
 
 type View = "day" | "week" | "month" | "model" | "project";
 
@@ -556,55 +559,23 @@ export function UsageSection() {
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const etagRef = useRef<string | null>(null);
 
+  // 宿主经 Remote 流推送用量（有变化才推）；几秒内没收到就提示。
   useEffect(() => {
-    let stale = false;
-    const refresh = async () => {
-      try {
-        const headers: Record<string, string> = {
-          "x-dsh-config": "usage-calendar",
-        };
-        if (etagRef.current !== null)
-          headers["if-none-match"] = etagRef.current;
-        const response = await fetch("/dsh-config/usage", { headers });
-        // 304：数据未变，跳过解析与重渲染。
-        if (response.status === 304) {
-          if (!stale) {
-            setError(null);
-            setLoading(false);
-          }
-          return;
-        }
-        const payload = (await response.json()) as UsagePayload;
-        if (
-          !response.ok ||
-          !payload.ok ||
-          payload.days === undefined ||
-          !Array.isArray(payload.today)
-        )
-          throw new Error("读取用量数据失败");
-        const nextEtag = response.headers.get("etag");
-        if (!stale) {
-          if (nextEtag !== null) etagRef.current = nextEtag;
-          setDays(payload.days);
-          setToday(payload.today);
-          setError(null);
-        }
-      } catch {
-        if (!stale)
-          setError("暂时无法读取用量数据，请确认 dsh-config 已完整加载。");
-      } finally {
-        if (!stale) setLoading(false);
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 15_000);
+    const slow = window.setTimeout(() => {
+      setLoading(false);
+      setError("暂时无法读取用量数据，请确认 dsh-config 已完整加载。");
+    }, 10_000);
+    const stop = subscribe(NS.usage, "usage", (api, signal) => api.dshUsage.watch(signal), (payload) => {
+      window.clearTimeout(slow);
+      setDays(payload.days as Record<string, DaySummary>);
+      setToday(payload.today as RecordItem[]);
+      setError(null);
+      setLoading(false);
+    });
     return () => {
-      stale = true;
-      window.clearInterval(timer);
+      window.clearTimeout(slow);
+      stop();
     };
   }, []);
 
@@ -1472,7 +1443,6 @@ export function UsageSection() {
 
 // ===== 供应商状态卡（DeepSeek 余额 + 峰谷；智谱套餐配额）=====
 
-const PROVIDER_HEADER = { "x-dsh-config": "usage-calendar" };
 
 interface BalanceItem {
   currency: string;
@@ -1574,21 +1544,18 @@ function ProviderCards() {
     let stale = false;
     const pull = async () => {
       // 非 200（如宿主未重启时路由 404）也落失败态，不挂「读取中」。
-      const json = async (url: string): Promise<unknown> => {
-        try {
-          const r = await fetch(url, { headers: PROVIDER_HEADER });
-          if (!r.ok) return { ok: false, reason: `HTTP ${r.status}` };
-          return await r.json();
-        } catch {
-          return { ok: false, reason: "network" };
-        }
+      const json = async (kind: ProviderKind): Promise<unknown> => {
+        const api = remoteApi(NS.usage);
+        if (api === undefined) return { ok: false, reason: "network" };
+        const result = await api.dshUsage.providerStatus(kind).catch(() => undefined);
+        return result?.ok === true ? result.value : { ok: false, reason: "network" };
       };
       const [d, c, o, cc, ag] = await Promise.all([
-        json("/dsh-config/provider-status?kind=deepseek"),
-        json("/dsh-config/provider-status?kind=copilot"),
-        json("/dsh-config/provider-status?kind=opencodex"),
-        json("/dsh-config/provider-status?kind=claude-code"),
-        json("/dsh-config/provider-status?kind=agy"),
+        json("deepseek"),
+        json("copilot"),
+        json("opencodex"),
+        json("claude-code"),
+        json("agy"),
       ]);
       if (stale) return;
       setDeepseek(d as DeepseekBalance | null);

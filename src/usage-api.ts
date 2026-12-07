@@ -22,18 +22,17 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
-import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { Changes } from "./remote/changes.ts";
+import { NS } from "./remote/contribution.ts";
+import { ownerOnly } from "./remote/owner.ts";
 import { copilotAuthFile } from "./copilot-auth.ts";
 import { fetchAgyQuota, fetchClaudeCodeQuota } from "./usage-cli-quota.ts";
 import { cliProject, emptyImportState, normalizeImportState, scanAgy, scanClaudeCode, type CliUsage, type ImportState } from "./usage-cli.ts";
 
 export const name = "dsh-config-usage-api";
-export const inject = ["sessions", "webServer"];
+export const inject = ["sessions"];
 
-const ROUTE = "/dsh-config/usage";
-const PROVIDER_ROUTE = "/dsh-config/provider-status";
-const HEADER = "x-dsh-config";
-const HEADER_VALUE = "usage-calendar";
 
 const OFFICIAL_PROVIDER = "deepseek-official";
 /** 订阅档：不按 token 计费，只记账词元量（费用恒 0）。 */
@@ -1099,20 +1098,64 @@ async function fetchCopilotUsage(): Promise<CopilotUsage> {
   }
 }
 
-/** 带标准头的 JSON 响应。 */
-function respondJson(
-  response: {
-    writeHead(code: number, headers?: Record<string, string>): unknown;
-    end(body?: string): unknown;
-  },
-  body: unknown,
-): void {
-  response.writeHead(200, {
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-    "x-content-type-options": "nosniff",
-  });
-  response.end(JSON.stringify(body));
+
+/** 浏览器看到的用量（不含导入进度）。 */
+export type VisibleUsage = Omit<UsageFile, "imports">;
+
+export type ProviderKind = "deepseek" | "zai" | "copilot" | "opencodex" | "claude-code" | "agy";
+const PROVIDER_KINDS: readonly ProviderKind[] = ["deepseek", "zai", "copilot", "opencodex", "claude-code", "agy"];
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    [NS.usage]: UsageRemote;
+  }
+}
+
+declare module "@deepseek-ai/dsh-typert-protocol" {
+  interface RemoteErrorDetailsMap {
+    "dshUsage/unknown-provider": Record<string, never>;
+  }
+}
+
+/** 用量面板的数据：用量订阅与各家余额 / 限额。只给本机所有者。 */
+export class UsageRemote extends TypertRemoteService {
+  constructor(
+    ctx: Context,
+    private readonly source: {
+      changes: Changes<VisibleUsage>;
+      loaded(): Promise<void>;
+      importCli(): Promise<void>;
+      provider(kind: ProviderKind): Promise<unknown>;
+    },
+  ) {
+    super(ctx, NS.usage);
+  }
+
+  /**
+   * 用量：先推一份，之后有变化就推（最快 3 秒一次）。订阅期间顺带导入命令行代理的新用量：
+   * 打开时一次，之后每分钟一次。
+   */
+  @Remote({ mode: "stream" })
+  async *watch(signal: AbortSignal): AsyncIterable<VisibleUsage> {
+    ownerOnly(this.ctx);
+    await this.source.loaded();
+    void this.source.importCli();
+    const timer = setInterval(() => void this.source.importCli(), 60_000);
+    try {
+      yield* this.source.changes.watch(signal, 3_000);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  /** 一家供应商的余额 / 限额（宿主持凭据代取，60 秒缓存）。 */
+  @Remote
+  async providerStatus(kind: ProviderKind, signal: AbortSignal): Promise<unknown> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    if (!PROVIDER_KINDS.includes(kind)) throw new RemoteError("dshUsage/unknown-provider", `未知的供应商：${String(kind)}`, {});
+    return this.source.provider(kind);
+  }
 }
 
 export const Config = z.object({
@@ -1171,17 +1214,13 @@ export function apply(ctx: Context, config: UsageConfig = {}): void {
     }, 2_000);
   };
 
-  // 惰性序列化缓存 + etag：空闲轮询直接 304，零 payload。
-  let serialized: string | null = null;
-  let etag = "";
-
-  // 修订号：导入的历史用量只改已有日子的聚合，天数和今日条数都不变，etag 要靠它变
-  let revision = 0;
-  const refreshCache = (next: UsageFile): void => {
-    const last = next.today[next.today.length - 1];
-    revision++;
-    etag = `${revision}:${Object.keys(next.days).length}:${next.today.length}:${last?.id ?? ""}`;
-    serialized = null;
+  // 用量面板经 Remote 流订阅：每次变化推一份（节流见 UsageRemote.watch）
+  const changes = new Changes<VisibleUsage>(() => {
+    const { imports: _imports, ...visible } = file;
+    return visible;
+  });
+  const refreshCache = (_next: UsageFile): void => {
+    changes.bump();
   };
 
   const account = (session: Session, event: SessionEvent): void => {
@@ -1358,78 +1397,20 @@ export function apply(ctx: Context, config: UsageConfig = {}): void {
   // 命令行代理的订阅限额（Claude Code、agy）
   const claudeCodeQuota = cached(() => fetchClaudeCodeQuota());
   const agyQuota = cached(() => fetchAgyQuota());
-  const providerRoute: WebRoute = {
-    kind: "exact",
-    path: PROVIDER_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      const kind = new URL(request.url ?? "/", "http://x").searchParams.get(
-        "kind",
-      );
-      const payload =
-        kind === "zai"
-          ? await zaiQuota()
-          : kind === "copilot"
-            ? await copilotUsage()
-            : kind === "opencodex"
-              ? await opencodexQuota()
-              : kind === "claude-code"
-                ? await claudeCodeQuota()
-                : kind === "agy"
-                  ? await agyQuota()
-                  : await deepseekBalance();
-      respondJson(response, payload);
-    },
+  const providers: Record<ProviderKind, () => Promise<unknown>> = {
+    deepseek: deepseekBalance,
+    zai: zaiQuota,
+    copilot: copilotUsage,
+    opencodex: opencodexQuota,
+    "claude-code": claudeCodeQuota,
+    agy: agyQuota,
   };
-  ctx.effect(
-    () => ctx.webServer.register(providerRoute),
-    "dsh-config: provider status API",
-  );
-
-  const route: WebRoute = {
-    kind: "exact",
-    path: ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      // 面板来取数据时顺带读命令行代理的新用量：最多等 3 秒（增量通常很快），
-      // 没读完就先回现有数据，读完的部分下一次轮询（15 秒）就能拿到。
-      await Promise.race([importCli(), new Promise((resolve) => setTimeout(resolve, 3_000))]);
-      if (etag !== "" && request.headers["if-none-match"] === etag) {
-        response.writeHead(304).end();
-        return;
-      }
-      await loaded;
-      if (serialized === null) {
-        const { imports: _imports, ...visible } = file;
-        serialized = JSON.stringify({ ok: true, ...visible });
-      }
-      response.writeHead(200, {
-        "cache-control": "no-store",
-        "content-type": "application/json; charset=utf-8",
-        "x-content-type-options": "nosniff",
-        etag,
-      });
-      response.end(serialized);
-    },
-  };
-  ctx.effect(
-    () => ctx.webServer.register(route),
-    "dsh-config: token calendar API",
-  );
+  new UsageRemote(ctx, {
+    changes,
+    loaded: () => loaded,
+    importCli,
+    provider: (kind) => providers[kind](),
+  });
 }
 
 interface Header {

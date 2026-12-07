@@ -3,7 +3,9 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
-import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { NS } from "./remote/contribution.ts";
+import { ownerOnly } from "./remote/owner.ts";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 import type {} from "@deepseek-ai/dsh-compaction";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
@@ -12,11 +14,8 @@ import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import z from "@deepseek-ai/schemastery";
 
 export const name = "dsh-config-inject-once";
-export const inject = ["agents", "webServer"];
+export const inject = ["agents"];
 
-const INJECT_ROUTE = "/dsh-config/inject-once";
-const HEADER = "x-dsh-config";
-const HEADER_VALUE = "inject-once";
 const MAX_AGENTS_BYTES = 64 * 1024;
 
 
@@ -160,6 +159,45 @@ function appendInjection(
   return { kind: "enter", messages: [...decision.messages, message] };
 }
 
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    [NS.memo]: MemoRemote;
+  }
+}
+
+declare module "@deepseek-ai/dsh-typert-protocol" {
+  interface RemoteErrorDetailsMap {
+    "dshMemo/too-long": Record<string, never>;
+  }
+}
+
+const MAX_MEMO = 64 * 1024;
+
+/** 备忘录读写（只给本机所有者）。 */
+export class MemoRemote extends TypertRemoteService {
+  constructor(
+    ctx: Context,
+    private readonly store: { read(): Promise<string>; write(memo: string): Promise<string> },
+  ) {
+    super(ctx, NS.memo);
+  }
+
+  @Remote
+  async read(signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    return this.store.read();
+  }
+
+  @Remote
+  async write(memo: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    ownerOnly(this.ctx);
+    if (typeof memo !== "string" || memo.length > MAX_MEMO) throw new RemoteError("dshMemo/too-long", "备忘录最长 64K 字符", {});
+    return this.store.write(memo);
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   /** 内存态即权威：启动时从 ~/.dsh 加载，保存后即时更新（写队列落后毫秒级）。 */
   let savedPrompt = "";
@@ -178,58 +216,25 @@ export function apply(ctx: Context, config: Config): void {
     });
   const globalPrompt = (): string => savedPrompt || config.prompt || "";
 
-  const route: WebRoute = {
-    kind: "exact",
-    path: INJECT_ROUTE,
-    handler: async (request, response) => {
-      if (request.headers[HEADER] !== HEADER_VALUE) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (request.method === "GET") {
-        await writes;
-        respond(response, 200, { ok: true, prompt: globalPrompt() });
-        return;
-      }
-      if (request.method === "PUT") {
-        let payload: unknown;
-        try {
-          payload = JSON.parse(await readRequestBody(request));
-        } catch {
-          respond(response, 400, { ok: false, error: "invalid body" });
-          return;
-        }
-        const body = payload as { prompt?: unknown };
-        const prompt = body.prompt;
-        if (typeof prompt !== "string" || prompt.length > 64 * 1024) {
-          respond(response, 400, { ok: false, error: "invalid prompt" });
-          return;
-        }
-        savedPrompt = prompt;
-        writes = writes
-          .then(() => savePrompt(prompt))
-          .catch((error: unknown) => {
-            ctx
-              .logger("dsh-config")
-              .warn(
-                "无法保存备忘录：%s",
-                error instanceof Error ? error.message : String(error),
-              );
-          });
-        await writes;
-        respond(response, 200, { ok: true, prompt: savedPrompt });
-        return;
-      }
-      response.writeHead(405).end();
-    },
+  const saveMemo = async (prompt: string): Promise<string> => {
+    savedPrompt = prompt;
+    writes = writes
+      .then(() => savePrompt(prompt))
+      .catch((error: unknown) => {
+        ctx.logger("dsh-config").warn("无法保存备忘录：%s", error instanceof Error ? error.message : String(error));
+      });
+    await writes;
+    return savedPrompt;
   };
-  // 备忘录 HTTP 路由只挂在有 webServer 的宿主（web 等）；无该服务（如 headless）时跳过注册，避免启动即崩。
-  if (ctx.get("webServer") !== undefined) {
-    ctx.effect(
-      () => ctx.webServer.register(route),
-      "dsh-config: inject-once memo API",
-    );
-  }
+  // 浏览器（插件管理器行配置页）经 Remote 服务 dshMemo 读写备忘录
+  new MemoRemote(ctx, {
+    read: async () => {
+      await writes;
+      return globalPrompt();
+    },
+    write: saveMemo,
+  });
+
 
   ctx.on(
     "agent/pre-step",
@@ -266,38 +271,3 @@ export function apply(ctx: Context, config: Config): void {
   );
 }
 
-function respond(
-  res: {
-    writeHead(code: number, headers?: Record<string, string>): unknown;
-    end(body?: string): unknown;
-  },
-  status: number,
-  body: unknown,
-): void {
-  res.writeHead(status, {
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-    "x-content-type-options": "nosniff",
-  });
-  res.end(JSON.stringify(body));
-}
-
-/** Read a request body up to a small cap. */
-async function readRequestBody(request: {
-  on(event: "data", cb: (chunk: Buffer) => void): unknown;
-  on(event: "end", cb: () => void): unknown;
-}): Promise<string> {
-  return await new Promise<string>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > 4096) {
-        reject(new Error("body too large"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-  });
-}

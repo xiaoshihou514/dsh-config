@@ -61,8 +61,9 @@ describe("单次提醒触发边界", () => {
       | undefined;
     const ctx = {
       settings: { register: () => ({ get: () => ({ prompt: "全局规则" }) }) },
-      // 本测试无 webServer 服务：get 返回 undefined 走"跳过路由注册"分支，effect 置为空操作
       get: () => undefined,
+      // Remote 服务（备忘录读写）构造时向上下文登记自己：这里只要不报错
+      reflect: { provide: () => undefined },
       effect: () => undefined,
       on: (event: string, hook: typeof listener) => {
         if (event === "agent/pre-step") listener = hook;

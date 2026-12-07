@@ -8,6 +8,7 @@ import type {} from "@deepseek-ai/dsh-api-gateway/client";
 import type { RemoteResult, RemoteStreamHandle } from "@deepseek-ai/dsh-typert-protocol";
 import { contribution, NS } from "../remote/contribution.ts";
 import type { PendingContinue } from "../auto-continue.ts";
+import type { ProviderKind, VisibleUsage } from "../usage-api.ts";
 
 declare module "@deepseek-ai/dsh-typert-protocol" {
   interface TypertRemoteNamespaceMap {
@@ -15,6 +16,14 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       watch(signal?: AbortSignal): RemoteStreamHandle<Record<string, PendingContinue>, never>;
       cancel(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<boolean>>;
       continueNow(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<boolean>>;
+    };
+    dshUsage: {
+      watch(signal?: AbortSignal): RemoteStreamHandle<VisibleUsage, never>;
+      providerStatus(kind: ProviderKind, signal?: AbortSignal): Promise<RemoteResult<unknown>>;
+    };
+    dshMemo: {
+      read(signal?: AbortSignal): Promise<RemoteResult<string>>;
+      write(memo: string, signal?: AbortSignal): Promise<RemoteResult<string>>;
     };
   }
 }
