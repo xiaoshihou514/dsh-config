@@ -25,6 +25,8 @@ let snapshot: TerminalSnapshot = { loaded: false, byId: new Map() };
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<void> | undefined;
+/** 本页请宿主重播终端状态的次数：前两次轮询都请求（第一次时会话列表可能还没载入）。 */
+let announced = 0;
 
 function publish(next: TerminalSnapshot): void {
   snapshot = next;
@@ -45,7 +47,9 @@ function sameSessions(a: ReadonlyMap<string, TerminalSessionInfo>, b: ReadonlyMa
 export function refreshTerminals(): Promise<void> {
   inflight ??= (async () => {
     try {
-      const response = await fetch(`${TERMINAL_ROUTE}/sessions`, { cache: "no-store" });
+      // 本页头两次取：请宿主把终端会话的「在跑」与最近活动时刻重新广播给会话列表
+      const response = await fetch(`${TERMINAL_ROUTE}/sessions${announced < 2 ? "?announce=1" : ""}`, { cache: "no-store" });
+      if (response.ok) announced++;
       if (!response.ok) return;
       const body = (await response.json()) as { ok: boolean; sessions?: TerminalSessionInfo[] };
       if (!body.ok || !Array.isArray(body.sessions)) return;

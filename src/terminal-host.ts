@@ -7,6 +7,8 @@
  * - 建会话：经会话控制器新建一个普通 DSH 会话，补一对空回合让它进侧边栏（空白会话
  *   不进列表，也会被「新建会话」复用），改标题，并记进
  *   `$DSH_HOME/dsh-config/terminal-sessions.json`（这份文件就是「哪些会话是终端」的标记）。
+ * - 列表：终端有输出时向会话列表广播「在跑」（与普通会话同样的动画）与最近活动时刻（参与按最近
+ *   消息排序，存进 `activityAt`，浏览器打开时重播）。
  * - 窗格进程：每个窗格一个伪终端（DSH 自带的 node-pty），默认 kitty 配置里的 shell，
  *   其次 fish，再次 bash。宿主为每个窗格维护一个无界面终端（@xterm/headless）记住屏幕，
  *   浏览器重连时先收一帧快照再接着收输出，所以刷新页面、切换会话都不打断程序。
@@ -181,6 +183,8 @@ function registry(): Registry {
 interface StoredSession {
   cwd: string;
   createdAt: number;
+  /** 最近一次有输出（非回显）的时刻：会话列表按它排序（重启、刷新后也保持）。 */
+  activityAt?: number;
   layout?: TerminalLayout;
   /** 窗格最近的当前目录：宿主重启后按它重新拉起 shell。 */
   paneCwd?: Record<string, string>;
@@ -223,6 +227,7 @@ async function loadStore(): Promise<StoreFile> {
       sessions[id] = {
         cwd: raw.cwd,
         createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
+        ...(typeof raw.activityAt === "number" ? { activityAt: raw.activityAt } : {}),
         ...(layout === null ? {} : { layout }),
         ...(raw.paneCwd !== undefined && typeof raw.paneCwd === "object" ? { paneCwd: { ...raw.paneCwd } } : {}),
         ...(raw.paneAgent !== undefined && typeof raw.paneAgent === "object" ? { paneAgent: validAgents(raw.paneAgent) } : {}),
@@ -406,11 +411,83 @@ export function apply(ctx: Context): void {
     for (const client of pane.clients) send(client, message);
   };
 
+  /* ----- 会话列表：正在输出的动画（running）与按最近输出排序（activity） ----- */
+  const emit = (ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit.bind(ctx);
+  /** 正在输出的终端会话 → 停止输出后转空闲的定时器。 */
+  const runningSessions = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 上次广播 activity 的时刻（节流）。 */
+  const activityEmittedAt = new Map<string, number>();
+  const ACTIVITY_THROTTLE_MS = 15_000;
+  const IDLE_AFTER_MS = 10_000;
+
+  const setRunning = (sessionId: string, running: boolean): void => {
+    emit("api-session/status", sessionId, running);
+  };
+  const emitActivity = (sessionId: string, at: number): void => {
+    activityEmittedAt.set(sessionId, at);
+    emit("api-session/activity", sessionId, at);
+  };
+
+  /** 终端有了非回显输出：列表里显示在跑，按最近输出排序（节流）。 */
+  const noteOutput = (sessionId: string, now: number): void => {
+    const stored = store.sessions[sessionId];
+    if (stored === undefined) return;
+    const timer = runningSessions.get(sessionId);
+    if (timer === undefined) {
+      setRunning(sessionId, true);
+      void promoteWorkspace(stored.cwd);
+    } else clearTimeout(timer);
+    runningSessions.set(
+      sessionId,
+      setTimeout(() => {
+        runningSessions.delete(sessionId);
+        setRunning(sessionId, false);
+        // 停下时补一次 activity，排序落在最后一次输出的时刻
+        const last = store.sessions[sessionId]?.activityAt;
+        if (last !== undefined) emitActivity(sessionId, last);
+      }, IDLE_AFTER_MS),
+    );
+    if (now - (activityEmittedAt.get(sessionId) ?? 0) >= ACTIVITY_THROTTLE_MS) emitActivity(sessionId, now);
+    if (now - (stored.activityAt ?? 0) >= ACTIVITY_THROTTLE_MS) {
+      stored.activityAt = now;
+      scheduleSave();
+    } else stored.activityAt = now;
+  };
+
+  /** 与 session-activity.ts 一致：会话有活动时，所属工作区移到注册表顺序最前。 */
+  const promoteWorkspace = async (cwd: string): Promise<void> => {
+    const registry = (ctx as unknown as {
+      workspaceRegistry?: { resolveByPath(path: string): Promise<{ id: string } | undefined>; list(): { id: string }[]; insertBefore(id: string, beforeId?: string): Promise<unknown> };
+    }).workspaceRegistry;
+    try {
+      const workspace = await registry?.resolveByPath(cwd);
+      if (registry === undefined || workspace === undefined) return;
+      const ordered = registry.list();
+      if (ordered[0]?.id !== workspace.id) await registry.insertBefore(workspace.id, ordered[0]?.id);
+    } catch {
+      // 工作区顺序只是锦上添花
+    }
+  };
+
+  /**
+   * 浏览器刚打开（或刷新）时，会话列表从宿主读的是普通会话的状态：终端会话既不显示在跑，
+   * 排序也只看创建时间。这里把终端的状态重新广播一遍。
+   */
+  const announce = (): void => {
+    for (const [sessionId, stored] of Object.entries(store.sessions)) {
+      if (stored.activityAt !== undefined) emitActivity(sessionId, stored.activityAt);
+      if (runningSessions.has(sessionId)) setRunning(sessionId, true);
+    }
+  };
+
   const makeHooks = (pane: PaneRecord): PaneHooks => ({
     data(data) {
       pane.headless.write(data);
       const now = Date.now();
-      if (now - pane.lastInputAt > ECHO_WINDOW_MS) pane.lastOutputAt = now;
+      if (now - pane.lastInputAt > ECHO_WINDOW_MS) {
+        pane.lastOutputAt = now;
+        noteOutput(pane.sessionId, now);
+      }
       broadcast(pane, { t: "o", d: data });
     },
     exit(code) {
@@ -537,17 +614,6 @@ export function apply(ctx: Context): void {
     spawning.set(paneId, task);
     return task;
   };
-
-  // 启动时：上次退出前在跑代理的窗格立刻拉起并接着跑（不等浏览器打开那个会话）
-  void ready.then(async () => {
-    for (const [sessionId, stored] of Object.entries(store.sessions)) {
-      const live = new Set(stored.layout === undefined ? [] : allPaneIds(stored.layout));
-      for (const paneId of Object.keys(stored.paneAgent ?? {})) {
-        if (!live.has(paneId) || panes.has(paneId)) continue;
-        await ensurePane(sessionId, paneId, 120, 36).catch((error) => logger.warn("恢复窗格 %s 失败：%s", paneId, String(error)));
-      }
-    }
-  });
 
   /* ----- WebSocket ----- */
   const attach = async (ws: WebSocketLike, params: URLSearchParams): Promise<void> => {
@@ -786,6 +852,7 @@ export function apply(ctx: Context): void {
       try {
         await ready;
         if (sub === "/sessions" && request.method === "GET") {
+          if (url.searchParams.get("announce") === "1") announce();
           const sessions = await Promise.all(Object.entries(store.sessions).map(([id, s]) => sessionInfo(id, s)));
           respondJson(response, 200, { ok: true, sessions });
           return;
@@ -895,6 +962,11 @@ export function apply(ctx: Context): void {
     () => () => {
       // 插件卸载 / 热重载：断开浏览器（会自动重连到新模块），进程保留；之后的窗格退出不改存档
       registry().unloading = true;
+      for (const [sessionId, timer] of runningSessions) {
+        clearTimeout(timer);
+        setRunning(sessionId, false);
+      }
+      runningSessions.clear();
       clearInterval(refreshTimer);
       for (const pane of panes.values()) {
         for (const client of pane.clients) client.ws.close(1012, "reload");
