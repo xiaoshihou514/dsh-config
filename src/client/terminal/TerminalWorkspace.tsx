@@ -34,7 +34,8 @@ import { eventKey, keyBytes, KeySequencer, parseMappings, type KittyAction } fro
 import type { TerminalConfigResponse } from "../../terminal/protocol.ts";
 import type { PaneHandle } from "../../terminal-view/index.ts";
 import { loadLayout, loadTerminalConfig, loadTerminalView, saveLayout, useTerminals, type TerminalViewModule } from "./store.ts";
-import { installTerminalStyles } from "./styles.ts";
+import { TERMINAL_CSS } from "./styles.ts";
+import { PluginStyle } from "../PluginStyle.tsx";
 
 interface PaneEntry {
   readonly el: HTMLDivElement;
@@ -75,7 +76,7 @@ export function showKey(key: string): string {
 }
 
 export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
-  installTerminalStyles();
+  const [viewCss, setViewCss] = useState<string | null>(null);
   const [layout, setLayoutState] = useState<TerminalLayout | null>(null);
   const [config, setConfig] = useState<TerminalConfigResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +131,7 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
       .then(([cfg, res, view]) => {
         if (cancelled) return;
         viewRef.current = view;
-        view.installStyles();
+        setViewCss(view.VIEW_CSS);
         setConfig(cfg);
         const stored = res.layout !== null && res.layout.tabs.length > 0 ? res.layout : initialLayout();
         layoutRef.current = stored;
@@ -356,6 +357,7 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
   if (error !== null) {
     return (
       <div ref={rootRef} className="dsct-root">
+        <PluginStyle name="terminal" css={TERMINAL_CSS} />
         <div className="dsct-empty">
           <b>终端打不开</b>
           <span>{error}</span>
@@ -366,6 +368,7 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
   if (layout === null || config === null) {
     return (
       <div ref={rootRef} className="dsct-root">
+        <PluginStyle name="terminal" css={TERMINAL_CSS} />
         <div className="dsct-empty">正在连接终端…</div>
       </div>
     );
@@ -384,6 +387,8 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
       }}
       data-dsh-terminal={sessionId}
     >
+      <PluginStyle name="terminal" css={TERMINAL_CSS} />
+      {viewCss !== null && <PluginStyle name="terminal-view" css={viewCss} />}
       <div className="dsct-tabs" role="tablist">
         {layout.tabs.map((tab, index) => (
           <div

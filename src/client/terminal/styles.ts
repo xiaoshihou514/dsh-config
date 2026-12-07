@@ -220,16 +220,12 @@ export const TERMINAL_CSS = `
 .dsct-new:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsct-new.wide:hover { background: var(--dsw-alias-button-floating-hover); }
 .dsct-new:disabled { opacity: .5; cursor: progress; }
+.dsct-failure {
+  position: fixed; z-index: 1000; max-width: 320px; padding: 8px 12px; border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-error);
+  border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: 0 6px 20px rgba(0,0,0,.18);
+  font-size: 12px; line-height: 1.5; cursor: pointer;
+}
 `;
 
-let installed = false;
 
-/** 把样式装进页面（只装一次）。 */
-export function installTerminalStyles(): void {
-  if (installed || typeof document === "undefined") return;
-  installed = true;
-  const style = document.createElement("style");
-  style.dataset["dshConfig"] = "terminal";
-  style.textContent = TERMINAL_CSS;
-  document.head.append(style);
-}

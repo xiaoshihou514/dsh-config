@@ -12,6 +12,7 @@
  * 会话没选过、或还没有会话时，用宿主模型目录的全局默认模型；都拿不到时显示兜帽旅人。
  */
 
+import { officeOverlayRight } from "./OfficeShell.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { TIER_LABEL, VENDOR_LABEL, tierOf, vendorOf } from "../../office/classify.ts";
 import type { Vendor } from "../../office/types.ts";
@@ -267,11 +268,8 @@ export function placeFor(card: HTMLElement): Placement {
   const rect = card.getBoundingClientRect();
   const top = Math.round((rect.height - COMPOSER_SIZE) / 2);
   const root = card.parentElement;
-  const seat = (card.closest<HTMLElement>('[class*="_composerSeat"]') ?? root?.parentElement ?? null)?.getBoundingClientRect();
-  const office = document.body.hasAttribute("data-dsh-office")
-    ? document.querySelector<HTMLElement>(".dso-root")?.getBoundingClientRect()
-    : undefined;
-  const left = Math.max(seat?.left ?? 0, office?.right ?? 0);
+  const seat = root?.parentElement?.getBoundingClientRect();
+  const left = Math.max(seat?.left ?? 0, officeOverlayRight() ?? 0);
   if (rect.left - left >= COMPOSER_SIZE + COMPOSER_GAP) return { at: "side", top };
   // 紧挨着的停靠条一路往上找，站到最上面那条的上方
   let ceiling = rect.top;

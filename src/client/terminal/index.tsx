@@ -7,10 +7,12 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { sessionBusy } from "../../terminal/protocol.ts";
 import { createTerminalSession, useTerminals } from "./store.ts";
 import { TerminalWorkspace } from "./TerminalWorkspace.tsx";
-import { installTerminalStyles } from "./styles.ts";
+import { TERMINAL_CSS } from "./styles.ts";
+import { PluginStyle } from "../PluginStyle.tsx";
 
 interface WorkspaceItem {
   readonly workspaceId: string;
@@ -27,9 +29,39 @@ interface TerminalHost {
 
 const terminalHost: { current: TerminalHost | undefined } = { current: undefined };
 
-/** 页面上当前打开的会话（主对话区的 `data-conversation-session`）。 */
+/**
+ * 主对话区当前显示的会话：由 TerminalFrame（包着对话区的 hoc）报告。DSH 没有给第三方读「当前会话」
+ * 的接口，而 hero.frame 是根作用域槽位、拿不到会话属性，只能从包装层自己的祖先节点读。
+ */
+let displayedSession: string | undefined;
+
 function currentSessionId(): string | undefined {
-  return document.querySelector("[data-conversation-content][data-conversation-session]")?.getAttribute("data-conversation-session") ?? undefined;
+  return displayedSession;
+}
+
+/* 新建失败的提示：显示在「新建终端会话」按钮旁（不弹浏览器对话框）。 */
+let failure: string | null = null;
+const failureListeners = new Set<() => void>();
+function reportFailure(error: unknown): void {
+  failure = `新建终端会话失败：${error instanceof Error ? error.message : String(error)}`;
+  for (const notify of failureListeners) notify();
+}
+function useFailure(): [string | null, () => void] {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const notify = () => bump((n) => n + 1);
+    failureListeners.add(notify);
+    return () => {
+      failureListeners.delete(notify);
+    };
+  }, []);
+  return [
+    failure,
+    () => {
+      failure = null;
+      for (const notify of failureListeners) notify();
+    },
+  ];
 }
 
 /** 新建终端会话并打开：指定工作区，或当前会话所在工作区，或最近的工作区。 */
@@ -53,7 +85,11 @@ function useHostSession(anchor: RefObject<HTMLElement | null>): string | undefin
   useLayoutEffect(() => {
     const body = anchor.current?.closest("[data-conversation-session]") ?? anchor.current?.closest("[data-conversation-content]");
     if (body === null || body === undefined) return;
-    const read = () => setSessionId(body.getAttribute("data-conversation-session") ?? undefined);
+    const read = () => {
+      const id = body.getAttribute("data-conversation-session") ?? undefined;
+      displayedSession = id;
+      setSessionId(id);
+    };
     read();
     const observer = new MutationObserver(read);
     observer.observe(body, { attributes: true, attributeFilter: ["data-conversation-session"] });
@@ -87,7 +123,6 @@ function TerminalGlyph({ size }: { size: number }) {
 
 /** 侧边栏会话行前：终端会话的标记（任一窗格最近有输出时高亮）。 */
 export function TerminalRowMark({ sessionId }: { sessionId: string }) {
-  installTerminalStyles();
   const state = useTerminals((s) => {
     const info = s.byId.get(sessionId);
     return info === undefined ? "none" : sessionBusy(info) ? "busy" : "idle";
@@ -95,15 +130,32 @@ export function TerminalRowMark({ sessionId }: { sessionId: string }) {
   if (state === "none") return null;
   return (
     <span className={`dsct-row-mark${state === "busy" ? " busy" : ""}`} title={state === "busy" ? "终端会话 · 有输出" : "终端会话"}>
+      <PluginStyle name="terminal" css={TERMINAL_CSS} />
       <TerminalGlyph size={13} />
     </span>
   );
 }
 
+/** 失败提示：浮在按钮下方（固定定位的浮层按约定挂到 body 上），8 秒后自动消失。 */
+function FailureNotice({ text, anchor, onClose }: { text: string; anchor: HTMLElement | null; onClose: () => void }) {
+  useEffect(() => {
+    const timer = setTimeout(onClose, 8_000);
+    return () => clearTimeout(timer);
+  }, [text, onClose]);
+  const rect = anchor?.getBoundingClientRect();
+  return createPortal(
+    <div role="alert" className="dsct-failure" style={{ left: rect?.left ?? 16, top: (rect?.bottom ?? 56) + 6 }} onClick={onClose}>
+      {text}
+    </div>,
+    document.body,
+  );
+}
+
 /** 「新建会话」旁的「新建终端会话」按钮（hoc：原按钮照常渲染）。 */
 export function NewTerminalAction({ wide, children }: { wide: boolean; children?: ReactNode }) {
-  installTerminalStyles();
   const [busy, setBusy] = useState(false);
+  const [error, dismiss] = useFailure();
+  const anchor = useRef<HTMLButtonElement>(null);
   const [ready, setReady] = useState(terminalHost.current !== undefined);
   useEffect(() => {
     if (ready) return;
@@ -114,10 +166,12 @@ export function NewTerminalAction({ wide, children }: { wide: boolean; children?
   }, [ready]);
   return (
     <>
+      <PluginStyle name="terminal" css={TERMINAL_CSS} />
       {children}
       {ready && (
         <button
           type="button"
+          ref={anchor}
           className={`dsct-new${wide ? " wide" : ""}`}
           aria-label="新建终端会话"
           title="新建终端会话（在当前工作区开 shell，可跑命令行编程代理）"
@@ -125,12 +179,15 @@ export function NewTerminalAction({ wide, children }: { wide: boolean; children?
           onClick={() => {
             setBusy(true);
             openNewTerminal()
-              .catch((error: unknown) => window.alert(`新建终端会话失败：${error instanceof Error ? error.message : String(error)}`))
+              .catch(reportFailure)
               .finally(() => setBusy(false));
           }}
         >
           <TerminalGlyph size={wide ? 16 : 18} />
         </button>
+      )}
+      {error !== null && (
+        <FailureNotice text={error} anchor={anchor.current} onClose={dismiss} />
       )}
     </>
   );
@@ -188,9 +245,7 @@ export function registerTerminal(ctx: Context): void {
               id: "new-terminal",
               label: "新建终端会话",
               run: () =>
-                openNewTerminal({ workspaceId }).catch((error: unknown) =>
-                  window.alert(`新建终端会话失败：${error instanceof Error ? error.message : String(error)}`),
-                ),
+                openNewTerminal({ workspaceId }).catch(reportFailure),
             },
           ],
         }),

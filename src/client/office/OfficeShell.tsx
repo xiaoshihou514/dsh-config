@@ -7,6 +7,7 @@
  * 团队持久化，刷新后直接回到办公室。
  */
 
+import { PluginStyle } from "../PluginStyle.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { UsageDialog } from "../UsageTrigger.tsx";
@@ -144,22 +145,20 @@ export function prefetchScene(): () => void {
   return () => clearTimeout(timer);
 }
 
-function ensureCss(): void {
-  if (document.getElementById("dsh-config-office-css") !== null) return;
-  const style = document.createElement("style");
-  style.id = "dsh-config-office-css";
-  style.textContent = CSS;
-  document.head.appendChild(style);
-}
+
 
 // ---------------------------------------------------------------- 侧边栏开关
 
 export function OfficeToggle({ wide }: { wide: boolean }) {
   const { on } = useOffice();
   useEffect(() => prefetchScene(), []);
-  useEffect(ensureCss, []);
   return (
+    <>
+    <PluginStyle name="office" css={CSS} />
     <button
+      ref={(el) => {
+        toggleElement = el;
+      }}
       type="button"
       className={`dso-side-toggle${wide ? " wide" : ""}${on ? " on" : ""}`}
       aria-pressed={on}
@@ -172,6 +171,7 @@ export function OfficeToggle({ wide }: { wide: boolean }) {
       <OfficeIcon size={wide ? 16 : 18} />
       {wide && <span>办公室</span>}
     </button>
+    </>
   );
 }
 
@@ -409,45 +409,36 @@ function useLive(
 /** 对话展开时左侧成员栏宽度。 */
 const SIDE_W = 340;
 
-/**
- * 覆盖层几何。对话收起：铺满窗口（3D 办公室）。对话展开：只占左侧成员栏宽度，
- * 并给原生中央列加左内边距，让原生对话从成员栏右边开始、占满其余区域。
- */
-function useGeometry(on: boolean, chatOpen: boolean): void {
+/** 对话展开时的覆盖层（成员栏）：头像据它避让（见 SessionAvatar.placeFor）。 */
+let overlayElement: HTMLElement | null = null;
+/** 侧边栏里的「办公室」开关：对话展开时成员栏正好盖住原生侧边栏，宽度按它量（不去读原生布局的节点）。 */
+let toggleElement: HTMLElement | null = null;
+
+/** 对话展开时成员栏的宽度：盖住原生侧边栏（开关在侧边栏里，右沿外加侧边栏内边距）；侧边栏收起时用默认宽度。 */
+function useSideWidth(active: boolean): number {
+  const measure = () => {
+    const right = toggleElement?.getBoundingClientRect().right ?? 0;
+    return right >= 200 ? Math.round(right + 4) : SIDE_W;
+  };
+  const [width, setWidth] = useState(measure);
   useLayoutEffect(() => {
-    const body = document.body;
-    const clear = () => {
-      body.removeAttribute("data-dsh-office");
-      body.style.removeProperty("--dsh-office-pad");
-    };
-    if (!on || !chatOpen) {
-      clear();
-      return;
-    }
-    let raf = 0;
-    const apply = () => {
-      const col = document.querySelector<HTMLElement>('[class*="_centerCol"]');
-      const left = col?.getBoundingClientRect().left ?? 0;
-      body.style.setProperty("--dsh-office-pad", `${Math.max(0, Math.round(SIDE_W - left))}px`);
-    };
-    const measure = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(apply);
-    };
-    // 首次在布局阶段同步算好再挂属性，展开时只重排一次。
-    apply();
-    body.setAttribute("data-dsh-office", "");
-    const col = document.querySelector<HTMLElement>('[class*="_centerCol"]');
-    const observer = new ResizeObserver(measure);
-    if (col) observer.observe(col);
-    window.addEventListener("resize", measure);
+    if (!active) return;
+    const update = () => setWidth(measure());
+    update();
+    const observer = new ResizeObserver(update);
+    if (toggleElement !== null) observer.observe(toggleElement);
+    window.addEventListener("resize", update);
     return () => {
-      cancelAnimationFrame(raf);
       observer.disconnect();
-      window.removeEventListener("resize", measure);
-      clear();
+      window.removeEventListener("resize", update);
     };
-  }, [on, chatOpen]);
+  }, [active]);
+  return width;
+}
+
+/** 对话展开时成员栏的右沿；没展开时为 undefined。 */
+export function officeOverlayRight(): number | undefined {
+  return overlayElement?.classList.contains("chat") === true ? overlayElement.getBoundingClientRect().right : undefined;
 }
 
 export function OfficeOverlay(props: {
@@ -457,8 +448,7 @@ export function OfficeOverlay(props: {
   useWorkspaces?: Selector<unknown>;
 }) {
   const { on, chatOpen } = useOffice();
-  useEffect(ensureCss, []);
-  useGeometry(on, chatOpen);
+  const sideWidth = useSideWidth(on && chatOpen);
   // Esc：对话展开时回到 3D 办公室（别的组件已处理的 Esc 不抢）。
   useEffect(() => {
     if (!on || !chatOpen) return;
@@ -472,7 +462,13 @@ export function OfficeOverlay(props: {
   }, [on, chatOpen]);
   if (!on) return null;
   return (
-    <div className={`dso-root${chatOpen ? " chat" : ""}`} style={chatOpen ? { width: SIDE_W } : { right: 0 }}>
+    <div
+      ref={(el) => {
+        overlayElement = el;
+      }}
+      className={`dso-root${chatOpen ? " chat" : ""}`}
+      style={chatOpen ? { width: sideWidth } : { right: 0 }}
+    >
       <Office {...props} />
     </div>
   );

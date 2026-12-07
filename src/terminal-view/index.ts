@@ -53,20 +53,11 @@ export interface PaneHandle {
   dispose(): void;
 }
 
-let stylesInstalled = false;
-
-/** xterm 自带样式 + 窗格内边距；只装一次。 */
-export function installStyles(): void {
-  if (stylesInstalled) return;
-  stylesInstalled = true;
-  const style = document.createElement("style");
-  style.dataset["dshConfig"] = "terminal-view";
-  style.textContent = `${xtermCss}
+/** xterm 自带样式 + 窗格内边距（视图脚本加载后由主 bundle 交给 React 管理的样式节点）。 */
+export const VIEW_CSS = `${xtermCss}
 .dsct-xterm { position: absolute; inset: 4px 2px 2px 6px; }
 .dsct-xterm .xterm-viewport { scrollbar-width: thin; }
 `;
-  document.head.append(style);
-}
 
 async function fontsReady(family: string, size: number): Promise<void> {
   const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
@@ -88,7 +79,6 @@ export function fontStack(family: string | undefined): string {
 }
 
 export async function createPane(options: PaneOptions): Promise<PaneHandle> {
-  installStyles();
   const { appearance } = options;
   const fontFamily = fontStack(appearance.fontFamily);
   const fontSize = appearance.fontSize ?? 14;

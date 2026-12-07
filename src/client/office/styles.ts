@@ -5,12 +5,6 @@
  */
 
 export const CSS = String.raw`
-/* ---- 对话展开时原生布局：中央列让出左侧成员栏 ---- */
-body[data-dsh-office] [class*="_centerCol"] {
-  padding-left: var(--dsh-office-pad, 0px) !important;
-  box-sizing: border-box !important;
-}
-
 /* ---- 侧边栏开关 ---- */
 .dso-side-toggle {
   flex: none; display: flex; align-items: center; justify-content: center; gap: 8px;

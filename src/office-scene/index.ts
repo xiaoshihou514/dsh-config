@@ -439,12 +439,13 @@ const CSS = `
 .dso-inspect .nav button{flex:1}
 `;
 
-function ensureCss(): void {
-  if (document.getElementById("dsh-office-scene-css") !== null) return;
+/** 场景样式放在场景自己的容器里（随容器一起移除），不往页面头部插节点。 */
+function ensureCss(container: HTMLElement): void {
+  if (container.querySelector(":scope > style[data-dsh-office-scene]") !== null) return;
   const style = document.createElement("style");
-  style.id = "dsh-office-scene-css";
+  style.dataset["dshOfficeScene"] = "";
   style.textContent = CSS;
-  document.head.appendChild(style);
+  container.prepend(style);
 }
 
 const CATEGORY_ICON: Record<ToolCategory, string> = {
@@ -896,7 +897,7 @@ function envelope(kind: OfficeInteraction["kind"]): THREE.Mesh {
 // ---------------------------------------------------------------- 主体
 
 export function createOfficeScene(container: HTMLElement, options: SceneOptions): OfficeScene {
-  ensureCss();
+  ensureCss(container);
   let disposed = false;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
