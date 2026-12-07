@@ -7,7 +7,6 @@
 import { useSyncExternalStore } from "react";
 import type { TerminalLayout } from "../../terminal/layout.ts";
 import {
-  TERMINAL_ROUTE,
   type TerminalConfigResponse,
   type TerminalLayoutResponse,
   type TerminalSessionInfo,
@@ -105,7 +104,7 @@ export type TerminalViewModule = typeof import("../../terminal-view/index.ts");
 let viewPromise: Promise<TerminalViewModule> | undefined;
 
 export function loadTerminalView(): Promise<TerminalViewModule> {
-  const url: string = `${TERMINAL_ROUTE}/view.js`;
+  const url: string = "/api/dsh-config/terminal-view.js";
   viewPromise ??= (import(/* @vite-ignore */ url) as Promise<TerminalViewModule>).catch((error: unknown) => {
     viewPromise = undefined;
     throw error;

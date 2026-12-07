@@ -125,7 +125,7 @@ export function loadScene(): Promise<SceneModule> {
   // 测试页可预先注入场景模块
   const injected = (globalThis as { __dshOfficeScene?: SceneModule }).__dshOfficeScene;
   if (injected !== undefined) return Promise.resolve(injected);
-  const url: string = "/dsh-config/office/scene.js";
+  const url: string = "/api/dsh-config/office-scene.js";
   scenePromise ??= import(/* @vite-ignore */ url).catch((reason: unknown) => {
     scenePromise = undefined;
     throw reason;

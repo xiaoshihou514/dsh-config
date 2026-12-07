@@ -1343,7 +1343,7 @@ export function apply(ctx: Context, config: UsageConfig = {}): void {
 
   ctx.on("session/event", account);
 
-  // 命令行代理（Claude Code、agy）自己的用量：打开用量面板时才读（面板开着时随它的轮询增量读，
+  // 命令行代理（Claude Code、agy）自己的用量：用量面板订阅期间才读（打开时一次、之后每分钟，
   // 首次会读完全部历史）。同一时间只跑一轮，10 秒内不重复读。
   let importing: Promise<void> | undefined;
   let importedAt = 0;

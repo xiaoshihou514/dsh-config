@@ -15,7 +15,7 @@
  *   传入的组长及其组员，摘要按存储版本缓存），给出判定「汇报 / 出错 / 等组员」所需的事实。带 etag。
  *
  * 参数、返回值与错误码见 `office/remote-types.ts`。另有 HTTP 路由
- * `GET /dsh-config/office/scene.js`：按需加载的 three.js 体素场景（ESM，浏览器动态 import），
+ * `GET /api/dsh-config/office-scene.js`（连接层精确路由，只给本机所有者）：按需加载的 three.js 体素场景（ESM，浏览器动态 import），
  * 带 ETag（文件修改时间），浏览器协商缓存；重建后刷新即可生效。
  */
 
@@ -24,7 +24,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@deepseek-ai/cordis";
-import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
 import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import {
   assembleSnapshot,
@@ -54,9 +53,10 @@ import type {
 import type { OfficeMember, OfficeSnapshot } from "./office/types.ts";
 import { NS } from "./remote/contribution.ts";
 import { ownerOnly } from "./remote/owner.ts";
+import { registerScript } from "./remote/script-route.ts";
 
 export const name = "dsh-config-agent-office";
-export const inject = ["sessions", "webServer", "sessionPersistence"];
+export const inject = ["sessions", "sessionPersistence"];
 
 /** 会话投影：办公室摘要的折叠状态（只在宿主内用，不下发浏览器：状态可达数百 KB，每条事件都推会很费）。 */
 const DIGEST_PROJECTION = "dshConfigOfficeDigest";
@@ -93,7 +93,6 @@ const digestProjectionDefinition = {
   stateVersion: 1,
 };
 
-const SCENE_ROUTE = "/dsh-config/office/scene.js";
 /** 老板办公室一次最多处理的组长数。 */
 const LEADS_LIMIT = 24;
 /** 共享办公室一次最多处理的会话数（浏览器端截断到 24 人，这里留余量）。 */
@@ -624,39 +623,8 @@ export function apply(ctx: Context): void {
   };
   new OfficeRemote(ctx, backend);
 
-  const sceneFile = fileURLToPath(new URL("./office-scene.js", import.meta.url));
-  const sceneRoute: WebRoute = {
-    kind: "exact",
-    path: SCENE_ROUTE,
-    handler: async (request, response) => {
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      try {
-        // 协商缓存：未重建时 304，免得每次打开都重新下载 600KB。
-        const info = await stat(sceneFile);
-        const etag = `"${info.mtimeMs.toString(36)}-${info.size.toString(36)}"`;
-        if (request.headers["if-none-match"] === etag) {
-          response.writeHead(304, { etag, "cache-control": "no-cache" }).end();
-          return;
-        }
-        const body = await readFile(sceneFile);
-        response.writeHead(200, {
-          "cache-control": "no-cache",
-          "content-type": "text/javascript; charset=utf-8",
-          "x-content-type-options": "nosniff",
-          etag,
-        });
-        response.end(body);
-      } catch (error) {
-        logger.warn("读取场景脚本失败：%s", String(error));
-        response.writeHead(404).end();
-      }
-    },
-  };
-
-  ctx.effect(() => ctx.webServer.register(sceneRoute), "dsh-config: agent office scene");
+  // 按需加载的 three.js 体素场景（浏览器 ESM）
+  registerScript(ctx, "office-scene.js", fileURLToPath(new URL("./office-scene.js", import.meta.url)), (m) => logger.warn(m));
 }
 
 /** FNV-1a，用于 ETag。 */

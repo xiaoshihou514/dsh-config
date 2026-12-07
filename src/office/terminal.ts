@@ -2,7 +2,7 @@
  * 办公室里的终端会话（纯函数，浏览器用）。
  *
  * 终端会话没有模型事件：宿主的 solo 推导只给得出空闲的兜帽旅人。这里用终端现状
- * （`/dsh-config/terminal/sessions`）改写成员：
+ * （Remote 流 `dshTerminal.watch` 推来的会话与窗格现状）改写成员：
  * - 人设与档位：终端里的命令行编程代理（claude、codex、agy…）界面上写的模型
  *   （宿主从屏幕认出，如「Opus 5.5」「GPT-6.2-Sol」「Gemini 4 Neon」）；认不出模型时按代理命令
  *   （claude → Claude、codex → GPT、agy → Gemini）；回到提示符后仍按最近跑过的代理；

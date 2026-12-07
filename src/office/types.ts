@@ -2,7 +2,7 @@
  * 智能体办公室的宿主 ↔ 浏览器数据契约（纯类型，无运行时依赖）。
  *
  * 宿主从 Lead 与各成员会话的事件日志推导出 {@link OfficeSnapshot}，浏览器
- * 轮询 `/dsh-config/office?lead=<会话 id>` 取得后交给 3D 场景与侧栏渲染。
+ * 经 Remote 方法 `dshOffice.snapshot` 取得后交给 3D 场景与侧栏渲染。
  */
 
 /** 厂商：决定体素人设（发色、服饰、标志性配件）。 */

@@ -20,7 +20,7 @@
  *
  * 浏览器经 Remote 服务 `dshTerminal` 调用：watch（终端会话与窗格现状推送流）、config、layout、
  * saveLayout、create、forget、attach（窗格双工流：下行快照与输出，上行输入、改尺寸、关闭）。
- * 按需加载的 xterm 视图脚本仍由静态路由 `/dsh-config/terminal/view.js` 提供。
+ * 按需加载的 xterm 视图脚本挂在连接层的 `/api/dsh-config/terminal-view.js`（只给本机所有者）。
  */
 
 import { constants as fsConstants } from "node:fs";
@@ -30,7 +30,6 @@ import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 import type { Context } from "@deepseek-ai/cordis";
-import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
 import type { SubprocessRuntime, SubprocessTerminalHandle } from "@deepseek-ai/dsh-subprocess";
 import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { Changes } from "./remote/changes.ts";
@@ -38,6 +37,7 @@ import { NS } from "./remote/contribution.ts";
 import { ownerOnly } from "./remote/owner.ts";
 import { PushQueue } from "./remote/queue.ts";
 import { plain } from "./remote/json.ts";
+import { registerScript } from "./remote/script-route.ts";
 import { Terminal as HeadlessTerminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { allPaneIds, ID_PATTERN, normalizeLayout, removePane, type TerminalLayout } from "./terminal/layout.ts";
@@ -47,7 +47,7 @@ import { processStartMs, readPaneProcess, type PaneProcess } from "./terminal/pr
 import { argvSessionId, discoverSessionId, keptArgs, RESUMABLE_AGENTS, resumeCommand, sessionExists, sessionModel, type AgentSession, type ResumableAgent } from "./terminal/agent-session.ts";
 import { detectAgentModel, KNOWN_AGENTS, MODEL_AWARE_AGENTS } from "./terminal/agent-model.ts";
 import {
-  TERMINAL_ROUTE,
+
   type ClientMessage,
   type PaneInfo,
   type ServerMessage,
@@ -57,7 +57,7 @@ import {
 } from "./terminal/protocol.ts";
 
 export const name = "dsh-config-terminal";
-export const inject = ["webServer", "sessions", "sessionController", "workspaceRegistry", "subprocess"];
+export const inject = ["sessions", "sessionController", "workspaceRegistry", "subprocess"];
 
 /* ---------------- 运行时依赖：从 DSH 安装目录借 node-pty 与 ws ---------------- */
 
@@ -364,7 +364,6 @@ export function apply(ctx: Context): void {
     sessionController: SessionController;
     workspaceRegistry: WorkspaceRegistry;
     sessions: { get(id: string): LiveSession | undefined };
-    webServer: { register(route: WebRoute): () => void };
     subprocess: SubprocessRuntime;
   };
   const panes = registry().panes;
@@ -920,37 +919,8 @@ export function apply(ctx: Context): void {
     attach: attachPane,
   });
 
-  /* ----- 静态脚本：按需加载的 xterm 视图（浏览器 ESM） ----- */
-  const viewFile = fileURLToPath(new URL("./terminal-view.js", import.meta.url));
-  const viewRoute: WebRoute = {
-    kind: "exact",
-    path: `${TERMINAL_ROUTE}/view.js`,
-    handler: async (request, response) => {
-      if (request.method !== "GET") {
-        response.writeHead(405).end();
-        return;
-      }
-      try {
-        const info = await stat(viewFile);
-        const etag = `"${info.mtimeMs.toString(36)}-${info.size.toString(36)}"`;
-        if (request.headers["if-none-match"] === etag) {
-          response.writeHead(304, { etag, "cache-control": "no-cache" }).end();
-          return;
-        }
-        response.writeHead(200, {
-          "cache-control": "no-cache",
-          "content-type": "text/javascript; charset=utf-8",
-          "x-content-type-options": "nosniff",
-          etag,
-        });
-        response.end(await readFile(viewFile));
-      } catch (error) {
-        logger.warn("读取终端视图脚本失败：%s", String(error));
-        if (!response.headersSent) response.writeHead(404).end();
-      }
-    },
-  };
-  ctx.effect(() => host.webServer.register(viewRoute), "dsh-config: terminal view script");
+  /* ----- 按需加载的 xterm 视图（浏览器 ESM） ----- */
+  registerScript(ctx, "terminal-view.js", fileURLToPath(new URL("./terminal-view.js", import.meta.url)), (m) => logger.warn(m));
   ctx.effect(
     () => () => {
       // 插件卸载 / 热重载：断开浏览器（会自动重连到新模块），进程保留；之后的窗格退出不改存档

@@ -1,12 +1,9 @@
-/** 终端会话：宿主与浏览器之间的路由、消息与数据形状。 */
+/** 终端会话：宿主与浏览器之间（Remote 服务 dshTerminal）的消息与数据形状。 */
 
 import type { TerminalLayout } from "./layout.ts";
 import type { TerminalAppearance } from "./kitty-config.ts";
 
 export const TERMINAL_ROUTE = "/dsh-config/terminal";
-/** 写操作要求的请求头（防跨站请求）。 */
-export const TERMINAL_HEADER = "x-dsh-config";
-export const TERMINAL_HEADER_VALUE = "terminal";
 
 /** 一个窗格的现状（宿主从 /proc 与输出时间推出）。 */
 export interface PaneInfo {
@@ -46,11 +43,6 @@ export interface TerminalSessionInfo {
   readonly panes: readonly PaneInfo[];
 }
 
-export interface TerminalSessionsResponse {
-  readonly ok: true;
-  readonly sessions: readonly TerminalSessionInfo[];
-}
-
 export interface TerminalConfigResponse {
   readonly ok: true;
   /** kitty `map` 行（读不到 kitty 配置时为内置默认）。 */
@@ -80,7 +72,7 @@ export type ClientMessage =
   | { readonly t: "r"; readonly cols: number; readonly rows: number }
   | { readonly t: "close" };
 
-/** 「在干活」的判定窗口：最近这么久内有非回显输出。办公室轮询 3 秒一次，取宽一点免得闪。 */
+/** 「在干活」的判定窗口：最近这么久内有非回显输出（宿主约 4 秒推一次现状，取宽一点免得闪）。 */
 export const BUSY_WINDOW_MS = 10_000;
 
 /** 终端会话是否在干活（任一窗格最近有输出）。 */
