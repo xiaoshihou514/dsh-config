@@ -21,6 +21,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       watch(signal?: AbortSignal): RemoteStreamHandle<VisibleUsage, never>;
       providerStatus(kind: ProviderKind, signal?: AbortSignal): Promise<RemoteResult<unknown>>;
     };
+    // dshOffice：办公室（类型见 ../office/remote-types.ts）
+    dshOffice: import("../office/remote-types.ts").OfficeRemoteApi;
     dshMemo: {
       read(signal?: AbortSignal): Promise<RemoteResult<string>>;
       write(memo: string, signal?: AbortSignal): Promise<RemoteResult<string>>;

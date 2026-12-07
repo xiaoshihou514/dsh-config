@@ -67,10 +67,12 @@ export const contribution: TypertRemoteContribution = {
     method(NS.usage, "providerStatus", ["kind"]),
 
     method(NS.office, "snapshot", ["lead", "known"]),
-    method(NS.office, "setOverride", ["memberId", "override"]),
-    method(NS.office, "teams", ["known"]),
+    method(NS.office, "teams", []),
     method(NS.office, "solo", ["ids", "known"]),
     method(NS.office, "leads", ["ids", "known"]),
+    method(NS.office, "setOverride", ["input"]),
+    method(NS.office, "models", ["provider", "model"]),
+    method(NS.office, "setModel", ["input"]),
 
     method(NS.memo, "read", []),
     method(NS.memo, "write", ["memo"]),
