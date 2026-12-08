@@ -30,7 +30,7 @@ import {
   type TerminalLayout,
   type TerminalTab,
 } from "../../terminal/layout.ts";
-import { eventKey, keyBytes, KeySequencer, parseMappings, type KittyAction } from "../../terminal/keymap.ts";
+import { effectiveMappings, eventKey, keyBytes, KeySequencer, parseMappings, type KittyAction } from "../../terminal/keymap.ts";
 import type { TerminalConfigResponse } from "../../terminal/protocol.ts";
 import type { PaneHandle } from "../../terminal-view/index.ts";
 import { loadLayout, loadTerminalConfig, loadTerminalView, saveLayout, useTerminals, type TerminalViewModule } from "./store.ts";
@@ -93,7 +93,7 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
   const status = useTerminals((s) => s.byId.get(sessionId));
-  const sequencer = useMemo(() => (config === null ? null : new KeySequencer(parseMappings(config.mappings))), [config]);
+  const sequencer = useMemo(() => (config === null ? null : new KeySequencer(effectiveMappings(config.mappings))), [config]);
   const sequencerRef = useRef<KeySequencer | null>(null);
   sequencerRef.current = sequencer;
 
@@ -222,6 +222,12 @@ export function TerminalWorkspace({ sessionId }: { sessionId: string }) {
           if (tab !== undefined) setRenaming(tab.id);
           return;
         }
+        case "copy":
+          entries.current.get(paneId)?.handle?.copySelection();
+          return;
+        case "paste":
+          entries.current.get(paneId)?.handle?.pasteClipboard();
+          return;
         case "select_tab":
           setSelecting(true);
           return;

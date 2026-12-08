@@ -18,7 +18,9 @@ export type KittyAction =
   | { readonly kind: "close_window" }
   | { readonly kind: "close_tab" }
   | { readonly kind: "set_tab_title" }
-  | { readonly kind: "select_tab" };
+  | { readonly kind: "select_tab" }
+  | { readonly kind: "copy" }
+  | { readonly kind: "paste" };
 
 export interface Binding {
   /** 规整后的键序列，如 `["ctrl+a", "c"]`。 */
@@ -173,9 +175,31 @@ export function parseAction(text: string): KittyAction | null {
       return { kind: "set_tab_title" };
     case "select_tab":
       return { kind: "select_tab" };
+    case "copy_to_clipboard":
+    case "copy_or_interrupt":
+    case "copy_and_clear_or_interrupt":
+      return { kind: "copy" };
+    case "paste_from_clipboard":
+    case "paste_from_selection":
+      return { kind: "paste" };
     default:
       return null;
   }
+}
+
+/**
+ * kitty 自带的快捷键（用户配置之前生效，用户可用同键的 `map` 覆盖或 `no_op` 解除；
+ * kitty 的 `clear_all_shortcuts yes` 也会去掉它们）。
+ */
+export const BUILTIN_MAPPINGS = `
+map ctrl+shift+c copy_to_clipboard
+map ctrl+shift+v paste_from_clipboard
+`;
+
+/** 实际生效的映射：kitty 自带的在前，用户配置在后。 */
+export function effectiveMappings(conf: string): Binding[] {
+  if (/^\s*clear_all_shortcuts\s+(yes|y|true)\s*$/m.test(conf)) return parseMappings(conf);
+  return parseMappings(`${BUILTIN_MAPPINGS}\n${conf}`);
 }
 
 /** 从 kitty 配置文本里取出支持的 `map` 行（后写的同键覆盖先写的；动作 `no_op` 解除映射）。 */

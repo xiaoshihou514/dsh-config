@@ -47,6 +47,10 @@ export interface PaneHandle {
   fit(): void;
   /** 直接发给程序（例如补发被吞掉的前缀键）。 */
   input(data: string): void;
+  /** 把选中的文字复制到剪贴板（kitty 的 copy_to_clipboard）；没选中时什么也不做。 */
+  copySelection(): void;
+  /** 从剪贴板粘贴（kitty 的 paste_from_clipboard；程序开了括号粘贴模式时按括号粘贴发送）。 */
+  pasteClipboard(): void;
   /** 结束 shell 进程（kitty 的 close_window）。 */
   kill(): void;
   /** 只断开视图，进程保留。 */
@@ -199,6 +203,30 @@ export async function createPane(options: PaneOptions): Promise<PaneHandle> {
     },
     fit: doFit,
     input: (data) => sendMessage({ t: "i", d: data }),
+    copySelection() {
+      const text = term.getSelection();
+      if (text === "") return;
+      void navigator.clipboard?.writeText(text).catch(() => {
+        // 没有剪贴板权限：退回旧接口（xterm 的隐藏输入框里放上选区再复制）
+        const area = term.textarea;
+        if (area === undefined) return;
+        const previous = area.value;
+        area.value = text;
+        area.select();
+        document.execCommand("copy");
+        area.value = previous;
+      });
+    },
+    pasteClipboard() {
+      void navigator.clipboard
+        ?.readText()
+        .then((text) => {
+          if (text !== "" && !disposed) term.paste(text);
+        })
+        .catch(() => {
+          term.write("\r\n\x1b[33m浏览器没有给剪贴板读取权限：请在地址栏允许剪贴板，或用右键菜单粘贴\x1b[0m\r\n");
+        });
+    },
     kill() {
       sendMessage({ t: "close" });
     },

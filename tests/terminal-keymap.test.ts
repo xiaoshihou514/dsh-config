@@ -81,7 +81,7 @@ map ctrl+a>c new_tab
 map ctrl+a>c new_tab_with_cwd
 map ctrl+a>x close_window
 map ctrl+a>x no_op
-map ctrl+shift+c copy_to_clipboard
+map ctrl+shift+u kitten unicode_input
 # map ctrl+a>z close_tab
 `);
     expect(bindings).toEqual([{ keys: ["ctrl+a", "c"], action: { kind: "new_tab", cwd: "current" } }]);
@@ -116,5 +116,20 @@ describe("多键序列", () => {
     s.feed("ctrl+a");
     expect(s.feed("ctrl+a")).toEqual({ kind: "unmatched", prefix: ["ctrl+a"], swallow: true });
     expect(s.feed("c")).toEqual({ kind: "none" });
+  });
+});
+
+import { effectiveMappings as effective } from "../src/terminal/keymap.ts";
+
+describe("kitty 自带的复制粘贴快捷键", () => {
+  it("默认有 ctrl+shift+c / ctrl+shift+v", () => {
+    const bindings = effective("map ctrl+a>c new_tab_with_cwd");
+    expect(bindings.find((b) => b.keys.join(">") === "ctrl+shift+c")?.action).toEqual({ kind: "copy" });
+    expect(bindings.find((b) => b.keys.join(">") === "ctrl+shift+v")?.action).toEqual({ kind: "paste" });
+  });
+
+  it("用户可用 no_op 解除，clear_all_shortcuts 去掉全部自带", () => {
+    expect(effective("map ctrl+shift+c no_op").some((b) => b.keys.join(">") === "ctrl+shift+c")).toBe(false);
+    expect(effective("clear_all_shortcuts yes\nmap ctrl+a>c new_tab").some((b) => b.action.kind === "paste")).toBe(false);
   });
 });

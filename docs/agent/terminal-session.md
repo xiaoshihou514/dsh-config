@@ -41,6 +41,10 @@
 | `src/client/terminal/` | 主区域替换（`conversation.hero.frame` 包装层）、标签分屏界面、侧边栏入口与标记；`store.ts` 订阅终端现状、读写布局、新建；`transport.ts` 是窗格数据通道（`dshTerminal.attach` 双工流） |
 | `src/office/terminal.ts` | 办公室里终端会话成员的改写 |
 
+## 复制粘贴
+
+与 kitty 一致，自带 `ctrl+shift+c`（`copy_to_clipboard`，把选中文字复制到剪贴板）与 `ctrl+shift+v`（`paste_from_clipboard`，按程序是否开了括号粘贴模式发送）。它们排在用户 kitty 配置之前，用户可用同键 `map` 覆盖或 `no_op` 解除，`clear_all_shortcuts yes` 时不加。也认 `copy_or_interrupt`、`copy_and_clear_or_interrupt`、`paste_from_selection`。读剪贴板要浏览器授权，被拒时在终端里提示。
+
 ## 接口
 
 Remote 服务 `dshTerminal`（只给本机所有者：shell 以本机用户身份运行；架构见 [remote.md](remote.md)）：
