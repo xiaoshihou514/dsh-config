@@ -78,7 +78,13 @@
     "./terminal-host/locale/*.json": "./locale/terminal-host/*.json",
     "./terminal-host/icon": "./icon.svg",
     "./auto-continue/locale/*.json": "./locale/auto-continue/*.json",
-    "./auto-continue/icon": "./icon.svg"
+    "./auto-continue/icon": "./icon.svg",
+    "./quota-filter": {
+      "types": "./lib/quota-filter.d.ts",
+      "default": "./lib/quota-filter.js"
+    },
+    "./quota-filter/locale/*.json": "./locale/quota-filter/*.json",
+    "./quota-filter/icon": "./icon.svg"
   },
   "files": [
     "lib",

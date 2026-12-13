@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "隐藏没额度的模型",
+    "description": "模型列表里隐藏订阅额度已用完的模型（Claude、Cursor 的 API 与自家模型分开算、ChatGPT、智谱、Copilot 高级请求），额度重置后自动重新显示。"
+  }
+}

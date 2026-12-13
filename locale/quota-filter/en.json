@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hide exhausted models",
+    "description": "Hides models whose subscription quota is used up from the model list (Claude, Cursor API vs first-party, ChatGPT, Z.AI, Copilot premium), and shows them again after the quota resets."
+  }
+}

@@ -32,6 +32,7 @@ export default defineConfig([
       "team-model": "src/team-model.ts",
       "terminal-host": "src/terminal-host.ts",
       "auto-continue": "src/auto-continue.ts",
+      "quota-filter": "src/quota-filter.ts",
     },
     dts: true,
     fixedExtension: false,

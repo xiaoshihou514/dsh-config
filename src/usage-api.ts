@@ -826,7 +826,7 @@ async function fetchZaiQuota(ctx: Context): Promise<ZaiQuota> {
 }
 
 /** Copilot 一个配额窗口的精简快照。 */
-interface CopilotQuotaWindow {
+export interface CopilotQuotaWindow {
   /** 配额名：premium_interactions / chat / completions。 */
   id: string;
   /** 配额总量（积分）；unlimited 时为 0。 */
@@ -841,7 +841,7 @@ interface CopilotQuotaWindow {
   overagePermitted: boolean;
 }
 
-interface CopilotUsage {
+export interface CopilotUsage {
   ok: boolean;
   /** unconfigured（未登录）/ HTTP n / network */
   reason?: string;
@@ -1077,7 +1077,7 @@ async function readCopilotRefreshToken(): Promise<string | undefined> {  try {
   }
 }
 
-async function fetchCopilotUsage(): Promise<CopilotUsage> {
+export async function fetchCopilotUsage(): Promise<CopilotUsage> {
   const token = await readCopilotRefreshToken();
   if (token === undefined) return { ok: false, reason: "unconfigured" };
   try {

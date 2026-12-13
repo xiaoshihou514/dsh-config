@@ -22,3 +22,5 @@
       name: dsh-config/terminal-host
     - id: dsh-config-auto-continue
       name: dsh-config/auto-continue
+    - id: dsh-config-quota-filter
+      name: dsh-config/quota-filter
