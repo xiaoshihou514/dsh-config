@@ -56,7 +56,7 @@ import { ownerOnly } from "./remote/owner.ts";
 import { registerScript } from "./remote/script-route.ts";
 
 export const name = "dsh-config-agent-office";
-export const inject = ["sessions", "sessionPersistence"];
+export const inject = ["sessions", "sessionPersistence", "connection"];
 
 /** 会话投影：办公室摘要的折叠状态（只在宿主内用，不下发浏览器：状态可达数百 KB，每条事件都推会很费）。 */
 const DIGEST_PROJECTION = "dshConfigOfficeDigest";

@@ -74,10 +74,10 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   );
   // 终端会话：主区域换成终端、侧边栏入口与标记。
   registerTerminal(ctx);
-  // 头像取全局默认模型。
-  ctx.inject(["remote"], (scoped) => {
-    const remote = (scoped as unknown as { remote: { session: { modelCatalog(): Promise<{ ok: boolean; value?: { default: { provider: string; model: string } } }> } } }).remote;
-    avatarHost.current = { loadDefault: async () => { const r = await remote.session.modelCatalog(); return r.ok ? r.value?.default : undefined; } };
+  // 头像取全局默认模型（0.2.3 起模型目录在 models 命名空间：remote.models.catalog()）。
+  ctx.inject(["remote.models"] as never, (scoped: Context) => {
+    const remote = (scoped as unknown as { remote: { models: { catalog(): Promise<{ ok: boolean; value?: { default?: { provider: string; model: string } } }> } } }).remote;
+    avatarHost.current = { loadDefault: async () => { const r = await remote.models.catalog(); return r.ok ? r.value?.default : undefined; } };
     scoped.effect(() => () => { avatarHost.current = undefined; }, "dsh-config: avatar host");
   });
   // 办公室「设置」入口：经 sidebar.settings 槽位复用原生设置按钮的同一实例。

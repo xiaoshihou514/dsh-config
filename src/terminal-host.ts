@@ -58,7 +58,7 @@ import {
 } from "./terminal/protocol.ts";
 
 export const name = "dsh-config-terminal";
-export const inject = ["sessions", "sessionController", "workspaceRegistry", "subprocess"];
+export const inject = ["sessions", "sessionController", "workspaceRegistry", "subprocess", "connection"];
 
 /* ---------------- 进程登记（跨热重载保留） ---------------- */
 
