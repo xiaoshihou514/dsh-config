@@ -2,3 +2,15 @@ allowBuilds:
   # pi-ai 间接依赖；两者的生命周期脚本均不是本插件运行所必需。
   "@google/genai": false
   protobufjs: false
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/dsh-api-session-controller@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-connection@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-file-upload@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-conversation@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-plugin-manager@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-renderer@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-slots@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-skill@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-typert-registry@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-util-workspace-path@0.3.0-rc.1'

@@ -185,7 +185,7 @@ function Avatar({
 }: {
   info: AvatarInfo;
   size: "side" | "above" | "hero";
-  imgRef?: RefObject<HTMLImageElement>;
+  imgRef?: RefObject<HTMLImageElement | null>;
   top?: number | undefined;
 }) {
   const box = top === undefined ? STYLE[size] : { ...STYLE[size], top };
