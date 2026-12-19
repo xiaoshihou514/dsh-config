@@ -123,6 +123,8 @@ function hms(sec: number): string {
 
 export interface AgyTurnRunner {
   run(sessionId: string, model: string, text: string, signal: AbortSignal | undefined): Promise<AgyTurnResult>;
+  /** 这个会话的 agy 现在在做什么（排队、启动、接回……），显示成思考过程。 */
+  status(sessionId: string): string | undefined;
 }
 
 export class AgyTuiAdapter extends LlmAdapter {
@@ -177,7 +179,24 @@ export class AgyTuiAdapter extends LlmAdapter {
       return;
     }
     const model = agyModelId(this.families, options.model, options.reasoningEffort as string | undefined);
-    const result = await this.runner.run(String(options.sessionId), model, text, options.signal);
+    // 等待期间把进展（排队等内存、启动、接回……）当思考过程显示，免得看起来像卡住
+    const sessionId = String(options.sessionId);
+    let settled: { ok: true; value: AgyTurnResult } | { ok: false; error: unknown } | undefined;
+    const pending = this.runner.run(sessionId, model, text, options.signal).then(
+      (value) => (settled = { ok: true, value }),
+      (error: unknown) => (settled = { ok: false, error }),
+    );
+    let shown = "";
+    while (settled === undefined) {
+      await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      const note = this.runner.status(sessionId) ?? "";
+      if (note !== "" && note !== shown) {
+        yield { type: "reasoning-delta", index: 0, text: `${shown === "" ? "" : "\n"}${note}` };
+        shown = note;
+      }
+    }
+    if (!settled.ok) throw settled.error;
+    const result = settled.value;
     const reply = result.replies.join("\n\n").trim();
     if (reply === "" && result.errors.length > 0) {
       const last = result.errors.at(-1)!;
@@ -185,7 +204,7 @@ export class AgyTuiAdapter extends LlmAdapter {
       const resets = /resets? in/i.test(last.text) || last.retryAfterSec === undefined ? "" : ` Resets in ${hms(last.retryAfterSec)}.`;
       throw new LlmError(`agy：${last.text}${resets}`, quota ? "QUOTA" : "SERVER");
     }
-    if (reply !== "") yield { type: "text-delta", index: 0, text: reply };
+    if (reply !== "") yield { type: "text-delta", index: shown === "" ? 0 : 1, text: reply };
     yield { type: "finish", reason: { kind: "stop" } };
   }
 }

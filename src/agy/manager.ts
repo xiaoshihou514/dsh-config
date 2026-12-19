@@ -30,6 +30,15 @@ export class AgyManager {
   private waiters: (() => void)[] = [];
   last: (Decision & { system: SystemMemory }) | undefined;
   private ticking: Promise<void> | undefined;
+  private closed = false;
+
+  /** 插件卸载：排队中的请求不再等（否则那一轮会一直挂着）。 */
+  close(): void {
+    this.closed = true;
+    const wake = this.waiters;
+    this.waiters = [];
+    for (const w of wake) w();
+  }
 
   constructor(
     private readonly deps: AgyManagerDeps,
@@ -90,6 +99,7 @@ export class AgyManager {
   async admit(instance: AgyInstance): Promise<void> {
     let announced = false;
     for (;;) {
+      if (this.closed) throw new Error("DSH 插件正在重新加载，请重发这条消息");
       await this.tick();
       const decision = this.last;
       const runningOthers = [...this.instances.values()].filter((i) => i !== instance && i.running);
@@ -103,9 +113,14 @@ export class AgyManager {
       }
       const ok = decision !== undefined && decision.canStart && !full && (!instance.suspended || decision.level === "ok");
       if (ok) return;
+      const sys = decision?.system;
+      const gib = (b: number) => (b / 1024 ** 3).toFixed(1);
+      const note = full
+        ? `已有 ${runningOthers.length} 个 agy 在忙，排队等空位`
+        : `全机内存${decision?.level === "critical" ? "危急" : "紧张"}（可用 ${gib(sys?.availableBytes ?? 0)}G，交换剩余 ${gib(sys?.swapFreeBytes ?? 0)}G），排队等内存`;
+      if (note !== instance.note) instance.note = note;
       if (!announced) {
         announced = true;
-        instance.note = full ? "并发已满，排队中" : "全机内存紧张，排队中";
         this.deps.log(`${instance.id}: ${instance.note}`);
       }
       await new Promise<void>((resolve) => {

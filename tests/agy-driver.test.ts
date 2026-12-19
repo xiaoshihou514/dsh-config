@@ -100,8 +100,10 @@ describe("内存调度", () => {
 
   it("压力等级", () => {
     expect(pressureLevel(sys(), cfg)).toBe("ok");
-    expect(pressureLevel(sys({ availableBytes: 1.5 * G }), cfg)).toBe("tight");
-    expect(pressureLevel(sys({ swapFreeBytes: 0.5 * G }), cfg)).toBe("tight");
+    expect(pressureLevel(sys({ availableBytes: 1.2 * G }), cfg)).toBe("tight");
+    // 交换用满但内存充足（2026-12-19 实况：可用 2.4G、交换剩 0.25G）不算紧张；内存也少了才算
+    expect(pressureLevel(sys({ availableBytes: 2.4 * G, swapFreeBytes: 0.25 * G }), cfg)).toBe("ok");
+    expect(pressureLevel(sys({ availableBytes: 2 * G, swapFreeBytes: 0.25 * G }), cfg)).toBe("tight");
     expect(pressureLevel(sys({ availableBytes: 0.5 * G, swapFreeBytes: 0.5 * G }), cfg)).toBe("critical");
     expect(pressureLevel(sys({ pressureFull: 50 }), cfg)).toBe("critical");
   });
@@ -118,7 +120,7 @@ describe("内存调度", () => {
   });
 
   it("全机紧张：停占用最大的空闲实例、不再拉起新的；危急且都在忙：暂停占用最大的", () => {
-    const tight = decide(sys({ availableBytes: 1.5 * G }), [inst("a", { mem: 600 * M }), inst("b", { mem: 900 * M }), inst("c", { busy: true, mem: 2 * G })], cfg, NOW);
+    const tight = decide(sys({ availableBytes: 1.2 * G }), [inst("a", { mem: 600 * M }), inst("b", { mem: 900 * M }), inst("c", { busy: true, mem: 2 * G })], cfg, NOW);
     expect(tight.actions).toEqual([{ kind: "stop-idle", id: "b", reason: expect.any(String) }]);
     expect(tight.canStart).toBe(false);
     const critical = decide(sys({ availableBytes: 0.5 * G, swapFreeBytes: 0.2 * G }), [inst("a", { busy: true, mem: 1 * G }), inst("b", { busy: true, mem: 1.5 * G })], cfg, NOW);
@@ -129,7 +131,8 @@ describe("内存调度", () => {
     const ten = Array.from({ length: 10 }, (_, i) => inst(`i${i}`));
     expect(decide(sys(), ten, cfg, NOW).canStart).toBe(false);
     expect(decide(sys(), ten.slice(0, 9), cfg, NOW).canStart).toBe(true);
-    expect(decide(sys({ availableBytes: 2.2 * G }), [], cfg, NOW).canStart).toBe(false);
+    expect(decide(sys({ availableBytes: 1.8 * G }), [], cfg, NOW).canStart).toBe(false);
+    expect(decide(sys({ availableBytes: 2.4 * G, swapFreeBytes: 0.25 * G }), [], cfg, NOW).canStart).toBe(true);
   });
 });
 

@@ -52,8 +52,8 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   startGraceMs: 10 * 60_000,
   hardGraceMs: 60_000,
   restartCooldownMs: 3 * 60_000,
-  tightAvailableBytes: 2 * G,
-  criticalAvailableBytes: 800 * M,
+  tightAvailableBytes: 1.5 * G,
+  criticalAvailableBytes: 600 * M,
   tightSwapFreeBytes: 1 * G,
   tightPressure: 10,
   criticalPressure: 20,
@@ -77,11 +77,13 @@ export type PressureLevel = "ok" | "tight" | "critical";
 
 export function pressureLevel(sys: SystemMemory, cfg: MemoryConfig): PressureLevel {
   const swapLow = sys.swapTotalBytes > 0 ? sys.swapFreeBytes < cfg.tightSwapFreeBytes : true;
+
   if (sys.availableBytes < cfg.criticalAvailableBytes && (swapLow || sys.pressureFull >= cfg.criticalPressure)) return "critical";
   if (sys.pressureFull >= cfg.criticalPressure * 2) return "critical";
+  // 交换快满只在内存也不宽裕时才算紧张（很多机器交换常年用满，但可用内存还很充足）
   if (
     sys.availableBytes < cfg.tightAvailableBytes ||
-    (sys.swapTotalBytes > 0 && sys.swapFreeBytes < cfg.tightSwapFreeBytes) ||
+    (swapLow && sys.availableBytes < cfg.tightAvailableBytes * 1.5) ||
     sys.pressureSome >= cfg.tightPressure
   )
     return "tight";

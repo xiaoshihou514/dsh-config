@@ -109,9 +109,11 @@ export class AgyInstance {
         this.state = "starting";
         await this.deps.admit(this);
         this.suspended = false;
+        this.note = this.conversationId === undefined ? "正在启动 agy" : "正在启动 agy，接回原会话";
         const proc = await this.deps.launch(this.argv());
         this.proc = proc;
         await this.waitReady(proc);
+        this.note = "agy 已就绪";
         if (this.state === "starting") this.state = "idle";
         return proc;
       } catch (error) {
@@ -211,6 +213,7 @@ export class AgyInstance {
           this.deps.log(`${this.id}: 进程已结束，接回原会话${userIdx === undefined ? "并重发消息" : "并补「继续」"}`);
           proc = await this.ensureRunning();
           this.state = "busy";
+          this.note = userIdx === undefined ? "agy 已接回，重发消息" : "agy 已接回，补「继续」";
           if (userIdx === undefined) {
             // 消息可能已经进了会话库（只是还没认出来）：先看一眼
             const view = this.conversationId === undefined ? undefined : viewTurn(this.deps.readSteps(this.conversationId, since) ?? [], since, match);
@@ -242,6 +245,7 @@ export class AgyInstance {
         }
         if (userIdx === undefined) {
           if (view.userIdx !== undefined) {
+            this.note = "agy 已收到消息，正在处理";
             userIdx = view.userIdx;
             since = userIdx - 1;
             match = undefined;
@@ -271,6 +275,7 @@ export class AgyInstance {
         }
         // 只剩后台任务（如开着的开发服务器）：等它们，但太久没动静就先把已有回复交回去
         if (!view.busy && screen === "waiting") {
+          this.note = "agy 在等后台任务";
           if (this.deps.now() - lastChange > this.waitCapMs) {
             this.deps.log(`${this.id}: 后台任务久未结束，先交回已有回复`);
             return { replies: view.replies, errors: view.errors, restarts };
@@ -285,6 +290,7 @@ export class AgyInstance {
       }
     } finally {
       if (this.state === "busy") this.state = this.running ? "idle" : "stopped";
+      if (this.running) this.note = "";
     }
   }
 }

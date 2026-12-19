@@ -1063,6 +1063,7 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
   };
 
   const agyRunner = {
+    status: (ownerId: string) => agyHost.instances.get(ownerId)?.note,
     run: async (ownerId: string, model: string, text: string, signal: AbortSignal | undefined) => {
       const instance = await agyFor(ownerId);
       if (instance.model !== model) {
@@ -1139,7 +1140,13 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
   );
 
   const agyTimer = setInterval(() => void agyManager.tick(), 5_000);
-  ctx.effect(() => () => clearInterval(agyTimer), "dsh-config: agy scheduler");
+  ctx.effect(
+    () => () => {
+      clearInterval(agyTimer);
+      agyManager.close();
+    },
+    "dsh-config: agy scheduler",
+  );
 
   /* ----- Remote 服务 ----- */
   new TerminalRemote(ctx, {
