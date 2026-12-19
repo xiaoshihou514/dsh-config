@@ -191,7 +191,7 @@ export async function scanClaudeCode(state: ImportState, onUsage: (usage: CliUsa
 
 /* ---------------------------------------------------------------- agy */
 
-type Field = { readonly field: number; readonly varint?: number; readonly bytes?: Uint8Array };
+export type Field = { readonly field: number; readonly varint?: number; readonly bytes?: Uint8Array };
 
 /** 最小的 protobuf 解码：只解一层，返回字段列表；格式不对返回 null。 */
 export function decodeProto(buffer: Uint8Array): Field[] | null {
@@ -231,7 +231,7 @@ export function decodeProto(buffer: Uint8Array): Field[] | null {
 }
 
 /** 按路径取嵌套字段（每层取第一个）。 */
-function pick(buffer: Uint8Array | undefined, ...path: number[]): Field | undefined {
+export function pick(buffer: Uint8Array | undefined, ...path: number[]): Field | undefined {
   let current = buffer;
   let found: Field | undefined;
   for (const field of path) {
@@ -242,7 +242,7 @@ function pick(buffer: Uint8Array | undefined, ...path: number[]): Field | undefi
   return found;
 }
 
-const text = (field: Field | undefined): string | undefined =>
+export const protoText = (field: Field | undefined): string | undefined =>
   field?.bytes === undefined ? undefined : new TextDecoder().decode(field.bytes);
 
 /** agy 一次模型回复（steps.metadata）里的用量、时间与第几次生成；不是带用量的回复返回 null（测试出口）。 */
@@ -263,12 +263,12 @@ export function agyStepUsage(metadata: Uint8Array): { at: number; gen: number; i
 
 /** gen_metadata 行里的模型 id（字段 1.19）。 */
 export function agyGenModel(data: Uint8Array): string | undefined {
-  return text(pick(data, 1, 19));
+  return protoText(pick(data, 1, 19));
 }
 
 /** trajectory_metadata_blob 里的工作目录（字段 1.1，file:// URI）。 */
 export function agyWorkspace(data: Uint8Array): string | undefined {
-  const uri = text(pick(data, 1, 1));
+  const uri = protoText(pick(data, 1, 1));
   if (uri === undefined) return undefined;
   try {
     return uri.startsWith("file://") ? fileURLToPath(uri) : uri;

@@ -226,6 +226,11 @@ export const TERMINAL_CSS = `
   border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: 0 6px 20px rgba(0,0,0,.18);
   font-size: 12px; line-height: 1.5; cursor: pointer;
 }
+.dsct-agy-split { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.dsct-agy-term { flex: 3 1 0; min-height: 200px; position: relative; display: flex; flex-direction: column; border-bottom: 1px solid var(--dsh-color-border, rgba(0,0,0,.12)); }
+.dsct-agy-term > * { flex: 1 1 auto; min-height: 0; }
+.dsct-agy-chat { flex: 2 1 0; min-height: 220px; overflow: hidden; display: flex; flex-direction: column; }
+.dsct-agy-chat > * { flex: 1 1 auto; min-height: 0; }
 `;
 
 

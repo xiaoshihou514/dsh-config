@@ -41,7 +41,12 @@ import { plain } from "./remote/json.ts";
 import { registerScript } from "./remote/script-route.ts";
 import { Terminal as HeadlessTerminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { allPaneIds, ID_PATTERN, normalizeLayout, removePane, type TerminalLayout } from "./terminal/layout.ts";
+import { addTab, allPaneIds, ID_PATTERN, initialLayout, newId, normalizeLayout, removePane, type TerminalLayout } from "./terminal/layout.ts";
+import { AgyInstance, type AgyProc } from "./agy/instance.ts";
+import { AgyManager } from "./agy/manager.ts";
+import { DEFAULT_MEMORY_CONFIG, processMemory, readSystemMemory, type MemoryConfig } from "./agy/memory.ts";
+import { readAgySteps } from "./agy/conversation.ts";
+import { AGY_PROVIDER, AgyTuiAdapter } from "./agy/provider.ts";
 import { DEFAULT_MAPPINGS } from "./terminal/keymap.ts";
 import { loadKittyConfigText, parseKittyConfig, type KittyConfig } from "./terminal/kitty-config.ts";
 import { processStartMs, readPaneProcess, type PaneProcess } from "./terminal/proc.ts";
@@ -96,6 +101,9 @@ interface PaneRecord {
   exited: boolean;
   /** 热重载时由新模块替换。 */
   hooks: PaneHooks;
+  /** 受管的 agy 窗格：所属 DSH 会话。进程退出不摘布局、不发退出消息（调度会接回）。 */
+  managed?: string | undefined;
+  startedAt?: number | undefined;
 }
 
 interface Registry {
@@ -137,6 +145,8 @@ interface StoredSession {
   paneCwd?: Record<string, string>;
   /** 窗格里在跑的命令行编程代理与它的会话：宿主重启后在新 shell 里接着跑。 */
   paneAgent?: Record<string, AgentSession>;
+  /** 由 agy-tui 模型驱动的会话：受管 agy 窗格与它的会话 id、模型。 */
+  agy?: { paneId: string; conversationId?: string | undefined; model?: string | undefined };
 }
 
 interface StoreFile {
@@ -164,6 +174,17 @@ function validAgents(raw: Record<string, unknown>): Record<string, AgentSession>
   return out;
 }
 
+function validAgy(value: unknown): StoredSession["agy"] {
+  if (value === null || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v["paneId"] !== "string" || !ID_PATTERN.test(v["paneId"])) return undefined;
+  return {
+    paneId: v["paneId"],
+    ...(typeof v["conversationId"] === "string" && /^[\w-]{8,64}$/.test(v["conversationId"]) ? { conversationId: v["conversationId"] } : {}),
+    ...(typeof v["model"] === "string" ? { model: v["model"] } : {}),
+  };
+}
+
 async function loadStore(): Promise<StoreFile> {
   try {
     const parsed = JSON.parse(await readFile(storePath(), "utf8")) as Partial<StoreFile>;
@@ -178,6 +199,7 @@ async function loadStore(): Promise<StoreFile> {
         ...(layout === null ? {} : { layout }),
         ...(raw.paneCwd !== undefined && typeof raw.paneCwd === "object" ? { paneCwd: { ...raw.paneCwd } } : {}),
         ...(raw.paneAgent !== undefined && typeof raw.paneAgent === "object" ? { paneAgent: validAgents(raw.paneAgent) } : {}),
+        ...(validAgy(raw.agy) === undefined ? {} : { agy: validAgy(raw.agy)! }),
       };
     }
     return { version: 1, sessions };
@@ -358,13 +380,48 @@ export class TerminalRemote extends TypertRemoteService {
 }
 
 export const Config = z.object({
+  /** 反重力（agy-tui）单进程软上限（GiB）：空闲且启动超过宽限期后才重启。 */
+  agySoftLimitGiB: z.number().min(0.1).default(1.8),
+  /** 单进程硬上限（GiB）：正在干活也重启并补「继续」。 */
+  agyHardLimitGiB: z.number().min(1).default(3),
+  /** 启动后多少分钟内不因软上限重启。 */
+  agyStartGraceMinutes: z.number().min(0).default(10),
+  /** 全机可用内存低于多少（GiB）算紧张：不再拉起新的 agy，停掉空闲的。 */
+  agyTightAvailableGiB: z.number().min(0.2).default(2),
+  /** 全机可用内存低于多少（GiB）（且交换也紧或压力大）算危急：连正在干活的也暂停。 */
+  agyCriticalAvailableGiB: z.number().min(0.1).default(0.8),
+  /** 最多同时跑几个受管 agy。 */
+  agyMaxInstances: z.number().min(1).max(32).default(10),
   /** 终端停止输出多少秒后，侧边栏的转圈动画变回空闲。 */
   idleAfterSeconds: z.number().min(1).default(10),
   /** 列表「最近活动」时刻最快多少秒推进一次（广播与落盘的节流）。 */
   activityThrottleSeconds: z.number().min(1).default(15),
 });
 
-export function apply(ctx: Context, config: { idleAfterSeconds?: number; activityThrottleSeconds?: number } = {}): void {
+interface TerminalHostConfig {
+  idleAfterSeconds?: number;
+  activityThrottleSeconds?: number;
+  agySoftLimitGiB?: number;
+  agyHardLimitGiB?: number;
+  agyStartGraceMinutes?: number;
+  agyTightAvailableGiB?: number;
+  agyCriticalAvailableGiB?: number;
+  agyMaxInstances?: number;
+}
+
+function memoryConfig(config: TerminalHostConfig): Partial<MemoryConfig> {
+  const G = 1024 ** 3;
+  const out: Partial<MemoryConfig> = {};
+  if (config.agySoftLimitGiB !== undefined) out.softLimitBytes = config.agySoftLimitGiB * G;
+  if (config.agyHardLimitGiB !== undefined) out.hardLimitBytes = config.agyHardLimitGiB * G;
+  if (config.agyStartGraceMinutes !== undefined) out.startGraceMs = config.agyStartGraceMinutes * 60_000;
+  if (config.agyTightAvailableGiB !== undefined) out.tightAvailableBytes = config.agyTightAvailableGiB * G;
+  if (config.agyCriticalAvailableGiB !== undefined) out.criticalAvailableBytes = config.agyCriticalAvailableGiB * G;
+  if (config.agyMaxInstances !== undefined) out.maxInstances = config.agyMaxInstances;
+  return out;
+}
+
+export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
   const logger = ctx.logger("dsh-config-terminal");
   const host = ctx as unknown as {
     sessionController: SessionController;
@@ -506,6 +563,11 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
       const now = Date.now();
       if (now - pane.lastInputAt > ECHO_WINDOW_MS) {
         pane.lastOutputAt = now;
+        // 受管 agy 的会话在跑由 DSH 自己的回合状态表示，这里不再广播
+        if (pane.managed !== undefined) {
+          broadcast(pane, { t: "o", d: data });
+          return;
+        }
         // 输出回调来自子进程的数据事件：这里抛错会成为未捕获异常、让整个 DSH 退出，必须兜住
         try {
           noteOutput(pane.sessionId, now);
@@ -518,6 +580,14 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
     exit(code) {
       if (pane.exited) return;
       pane.exited = true;
+      if (pane.managed !== undefined) {
+        // 受管 agy：不发退出（浏览器会把窗格从布局里删掉），断开后浏览器重连会看到「已停止」提示
+        for (const client of pane.clients) client.queue.end();
+        pane.clients.clear();
+        panes.delete(pane.id);
+        pane.headless.dispose();
+        return;
+      }
       broadcast(pane, { t: "exit", code });
       for (const client of pane.clients) client.queue.end();
       pane.clients.clear();
@@ -538,16 +608,24 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
   registry().unloading = false;
   for (const pane of panes.values()) pane.hooks = makeHooks(pane);
 
-  const spawnPane = async (sessionId: string, paneId: string, cwd: string, cols: number, rows: number): Promise<PaneRecord> => {
+  const spawnPane = async (
+    sessionId: string,
+    paneId: string,
+    cwd: string,
+    cols: number,
+    rows: number,
+    command?: readonly string[],
+  ): Promise<PaneRecord> => {
     const config = await kittyConfig();
-    const shell = await resolveShell(config.shell);
+    const shell = command?.[0] ?? (await resolveShell(config.shell));
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (value !== undefined && !key.startsWith("DSH_SESSION") && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
     }
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "dsh-terminal", DSH_TERMINAL_SESSION: sessionId });
+    if (command !== undefined) Object.assign(env, { AGY_WRAP_DISABLE: "1", __AGY_WRAPPED: "1" });
     const term = await host.subprocess.spawnTerminal({
-      argv: [shell],
+      argv: command === undefined ? [shell] : [...command],
       cwd,
       env,
       cols,
@@ -567,6 +645,7 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
     const pane: PaneRecord = {
       id: paneId,
       sessionId,
+      startedAt: Date.now(),
       shellName: basename(shell),
       term,
       headless,
@@ -679,6 +758,28 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
     let pane = panes.get(paneId);
     if (pane !== undefined && pane.sessionId !== sessionId) {
       throw new RemoteError("dshTerminal/not-terminal", "窗格属于别的会话", {});
+    }
+    // 受管 agy 窗格没在跑：不由浏览器拉起（调度决定），先显示说明，等它起来后结束本次连接让浏览器重连
+    if ((pane === undefined || pane.exited) && store.sessions[sessionId]?.agy?.paneId === paneId) {
+      const note = agyHost.instances.get(sessionId)?.note ?? "";
+      yield {
+        t: "snap",
+        data: `\x1b[2J\x1b[H\x1b[90m反重力（agy）当前没有运行${note === "" ? "" : `：${note}`}。\r\n有新消息时会自动接回原会话。\x1b[0m\r\n`,
+        cols,
+        rows,
+      };
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          agyStartWaiters.get(paneId)?.delete(done);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        let set = agyStartWaiters.get(paneId);
+        if (set === undefined) agyStartWaiters.set(paneId, (set = new Set()));
+        set.add(done);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      return;
     }
     if (pane === undefined || pane.exited) {
       try {
@@ -829,6 +930,7 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
     id,
     cwd: stored.cwd,
     createdAt: stored.createdAt,
+    ...(stored.agy === undefined ? {} : { agy: true }),
     panes: await Promise.all((stored.layout === undefined ? [] : allPaneIds(stored.layout)).map((paneId) => paneInfo(id, paneId))),
   });
 
@@ -868,6 +970,120 @@ export function apply(ctx: Context, config: { idleAfterSeconds?: number; activit
     });
     return sessionId;
   };
+
+  /* ----- 受管反重力（agy-tui 模型） ----- */
+  const agyStartWaiters = new Map<string, Set<() => void>>();
+  const procOf = (pane: PaneRecord): AgyProc => ({
+    pid: pane.term.pid,
+    startedAt: pane.startedAt ?? Date.now(),
+    exited: () => pane.exited,
+    write: async (data) => {
+      await pane.term.write(data);
+    },
+    screen: () => {
+      const buffer = pane.headless.buffer.active;
+      const lines: string[] = [];
+      for (let i = buffer.baseY; i < buffer.baseY + pane.headless.rows; i++) lines.push(buffer.getLine(i)?.translateToString(true) ?? "");
+      return lines;
+    },
+    stop: () => pane.term.terminate(),
+  });
+  const agyHost = {
+    instances: new Map<string, AgyInstance>(),
+  };
+  const agyManager = new AgyManager(
+    { readSystem: readSystemMemory, memoryOf: processMemory, log: (m) => logger.info("agy %s", m), now: () => Date.now() },
+    { ...DEFAULT_MEMORY_CONFIG, ...memoryConfig(config) },
+  );
+
+  /** 这个 DSH 会话的受管 agy（没有就建：会话标成终端会话，布局里放一个 agy 窗格）。 */
+  const agyFor = async (ownerId: string): Promise<AgyInstance> => {
+    await ready;
+    const existing = agyHost.instances.get(ownerId);
+    if (existing !== undefined) return existing;
+    let stored = store.sessions[ownerId];
+    if (stored === undefined) {
+      const cwd = (host.sessions.get(ownerId) as { header?: { cwd?: string } } | undefined)?.header?.cwd ?? homedir();
+      const paneId = newId("p");
+      stored = store.sessions[ownerId] = { cwd, createdAt: Date.now(), layout: initialLayout(paneId), agy: { paneId } };
+      await saveNow();
+      void publish();
+    }
+    const entry = (stored.agy ??= { paneId: newId("p") });
+    const owner = stored;
+    const instance = new AgyInstance(
+      {
+        launch: async (argv) => {
+          // 布局里没有这个窗格（被关掉了）：放回最前面的新标签
+          if (owner.layout === undefined || !allPaneIds(owner.layout).includes(entry.paneId)) {
+            owner.layout = owner.layout === undefined ? initialLayout(entry.paneId) : addTab(owner.layout, entry.paneId, newId("t"));
+            scheduleSave();
+          }
+          const cwd = (await isDirectory(owner.cwd)) ? owner.cwd : homedir();
+          const pane = await spawnPane(ownerId, entry.paneId, cwd, 120, 40, ["agy", ...argv]);
+          pane.managed = ownerId;
+          for (const wake of [...(agyStartWaiters.get(entry.paneId) ?? [])]) wake();
+          void publish();
+          return procOf(pane);
+        },
+        discoverConversation: (pid, startedAt) => discoverSessionId("agy", pid, startedAt),
+        readSteps: (id, after) => readAgySteps(id, after),
+        admit: (i) => agyManager.admit(i),
+        persist: (id) => {
+          entry.conversationId = id;
+          scheduleSave();
+        },
+        log: (m) => logger.info("agy %s", m),
+        now: () => Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      },
+      { id: ownerId, model: entry.model, conversationId: entry.conversationId },
+    );
+    // 热重载：窗格还在跑就接上
+    const alive = panes.get(entry.paneId);
+    if (alive !== undefined && !alive.exited) {
+      alive.managed = ownerId;
+      instance.proc = procOf(alive);
+      instance.state = "idle";
+    }
+    agyHost.instances.set(ownerId, instance);
+    agyManager.add(instance);
+    return instance;
+  };
+
+  const agyRunner = {
+    run: async (ownerId: string, model: string, text: string, signal: AbortSignal | undefined) => {
+      const instance = await agyFor(ownerId);
+      if (instance.model !== model) {
+        // 换模型：空闲时停掉，下次按新模型接回原会话
+        instance.model = model;
+        const entry = store.sessions[ownerId]?.agy;
+        if (entry !== undefined) entry.model = model;
+        scheduleSave();
+        if (instance.running && instance.state !== "busy") await instance.stop("换模型");
+      }
+      const turn = instance.send(text);
+      if (signal === undefined) return turn;
+      return await new Promise<Awaited<typeof turn>>((resolve, reject) => {
+        const abort = () => {
+          // 取消：在 agy 里按 Esc 停下这一轮
+          void instance.proc?.write("\x1b").catch(() => {});
+          reject(new Error("aborted"));
+        };
+        if (signal.aborted) return abort();
+        signal.addEventListener("abort", abort, { once: true });
+        turn.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      });
+    },
+  };
+  const llm = (ctx as unknown as { get(name: string): unknown }).get("llm") as
+    | { registerAdapter(providers: string[], adapter: unknown): () => void }
+    | undefined;
+  if (llm !== undefined) {
+    ctx.effect(() => llm.registerAdapter([AGY_PROVIDER], new AgyTuiAdapter(agyRunner)), "dsh-config: agy-tui provider");
+  }
+  const agyTimer = setInterval(() => void agyManager.tick(), 5_000);
+  ctx.effect(() => () => clearInterval(agyTimer), "dsh-config: agy scheduler");
 
   /* ----- Remote 服务 ----- */
   new TerminalRemote(ctx, {

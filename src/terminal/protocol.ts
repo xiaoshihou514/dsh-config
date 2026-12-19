@@ -41,6 +41,8 @@ export interface TerminalSessionInfo {
   readonly createdAt: number;
   /** 布局里的窗格，按标签顺序；没打开过的会话为空。 */
   readonly panes: readonly PaneInfo[];
+  /** 由 agy-tui 模型驱动的会话：上面是 agy 的终端，下面保留 DSH 的对话与输入框。 */
+  readonly agy?: boolean | undefined;
 }
 
 export interface TerminalConfigResponse {

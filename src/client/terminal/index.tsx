@@ -102,11 +102,27 @@ function useHostSession(anchor: RefObject<HTMLElement | null>): string | undefin
 export function TerminalFrame({ children }: { hero: boolean; children?: ReactNode }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const sessionId = useHostSession(anchor);
-  const isTerminal = useTerminals((s) => sessionId !== undefined && s.byId.has(sessionId));
+  const kind = useTerminals((s) => {
+    const info = sessionId === undefined ? undefined : s.byId.get(sessionId);
+    return info === undefined ? "none" : info.agy === true ? "agy" : "terminal";
+  });
   return (
     <>
       <span ref={anchor} hidden data-dsh-config="terminal-anchor" />
-      {isTerminal && sessionId !== undefined ? <TerminalWorkspace key={sessionId} sessionId={sessionId} /> : children}
+      {kind === "terminal" && sessionId !== undefined ? (
+        <TerminalWorkspace key={sessionId} sessionId={sessionId} />
+      ) : kind === "agy" && sessionId !== undefined ? (
+        // agy-tui 会话：上面看 agy 在终端里干活，下面照常用 DSH 的对话与输入框（发给 agy 的消息走这里）
+        <div className="dsct-agy-split">
+          <PluginStyle name="terminal" css={TERMINAL_CSS} />
+          <div className="dsct-agy-term">
+            <TerminalWorkspace key={sessionId} sessionId={sessionId} />
+          </div>
+          <div className="dsct-agy-chat">{children}</div>
+        </div>
+      ) : (
+        children
+      )}
     </>
   );
 }

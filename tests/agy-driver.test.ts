@@ -1,0 +1,318 @@
+import { describe, expect, it } from "vitest";
+import { decodeStep, viewTurn, type AgyStep } from "../src/agy/conversation.ts";
+import { classifyAgyScreen, pendingInput, sanitizePaste } from "../src/agy/screen.ts";
+import { decide, DEFAULT_MEMORY_CONFIG, parseMeminfo, parsePressure, pressureLevel, type SystemMemory } from "../src/agy/memory.ts";
+import { AgyInstance, type AgyProc } from "../src/agy/instance.ts";
+
+const G = 1024 ** 3;
+const M = 1024 ** 2;
+
+/* ---------------- 会话库 ---------------- */
+
+const varint = (n: number): number[] => {
+  const out: number[] = [];
+  while (n >= 0x80) {
+    out.push((n % 0x80) | 0x80);
+    n = Math.floor(n / 0x80);
+  }
+  out.push(n);
+  return out;
+};
+const lf = (field: number, payload: number[] | string) => {
+  const bytes = typeof payload === "string" ? [...Buffer.from(payload, "utf8")] : payload;
+  return [...varint(field * 8 + 2), ...varint(bytes.length), ...bytes];
+};
+const u8 = (b: number[]) => Uint8Array.from(b);
+
+describe("agy 会话库", () => {
+  it("按步骤类型取出用户消息、回复、命令与错误", () => {
+    expect(decodeStep(4, 14, 3, u8(lf(19, lf(2, "另外再回复一句"))))).toMatchObject({ kind: "user", text: "另外再回复一句" });
+    expect(decodeStep(5, 15, 3, u8(lf(20, lf(1, "第二条已收到"))))).toMatchObject({ kind: "reply", text: "第二条已收到" });
+    expect(decodeStep(2, 132, 3, u8(lf(140, lf(1, "sleep 8; echo probe-ok"))))).toMatchObject({ kind: "tool", text: "sleep 8; echo probe-ok" });
+    const err = decodeStep(9, 17, 3, u8(lf(24, lf(3, [...lf(1, "Individual quota reached."), ...lf(10, '{"retryDelay":"184449.5s"}')]))));
+    expect(err).toMatchObject({ kind: "error", text: "Individual quota reached.", retryAfterSec: 184449.5 });
+  });
+
+  const s = (idx: number, kind: AgyStep["kind"], status = 3, text?: string): AgyStep => ({ idx, type: 0, status, kind, text });
+
+  it("一轮：找到对应的用户消息，汇总回复；后面有步骤在跑算忙", () => {
+    const steps = [s(0, "user", 3, "旧的"), s(1, "reply", 3, "旧回复"), s(2, "user", 3, "新的"), s(3, "tool", 2), s(4, "reply", 8)];
+    expect(viewTurn(steps, 1, "新的")).toMatchObject({ userIdx: 2, busy: true, replies: [] });
+    const done = [...steps.slice(0, 3), s(3, "tool"), s(4, "reply", 3, "做完了"), s(5, "reply", 3, "补充")];
+    expect(viewTurn(done, 1, "新的")).toMatchObject({ userIdx: 2, busy: false, replies: ["做完了", "补充"] });
+    expect(viewTurn(done, 1, "对不上").userIdx).toBeUndefined();
+  });
+});
+
+/* ---------------- 屏幕 ---------------- */
+
+const BAR = "─".repeat(60);
+describe("agy 屏幕", () => {
+  it("信任提示、空闲、忙", () => {
+    expect(classifyAgyScreen(["Do you trust the contents of this project?", "> Yes"])).toBe("trust");
+    expect(classifyAgyScreen(["> 你好", BAR, ">", BAR, "? for shortcuts      auto · Claude Opus 5.5 · low"])).toBe("idle");
+    expect(classifyAgyScreen(["⣷  Generating...", BAR, ">", BAR, "esc to cancel     auto"])).toBe("busy");
+    // 历史里出现「? for shortcuts」字样不算
+    expect(classifyAgyScreen(["? for shortcuts 是什么", "⣷  Generating...", "", "esc to cancel"])).toBe("busy");
+  });
+
+  it("输入框里还留着没发出去的字", () => {
+    expect(pendingInput(["历史", BAR, "> 帮我看看这个文件", BAR, "? for shortcuts"], "帮我看看这个文件")).toBe(true);
+    expect(pendingInput(["> 帮我看看这个文件", BAR, ">", BAR, "? for shortcuts"], "帮我看看这个文件")).toBe(false);
+  });
+
+  it("粘贴内容去掉控制字符与括号粘贴结束标记", () => {
+    expect(sanitizePaste("a\x1b[201~b\r\nc\x07")).toBe("ab\nc");
+  });
+});
+
+/* ---------------- 内存调度 ---------------- */
+
+const cfg = DEFAULT_MEMORY_CONFIG;
+const sys = (over: Partial<SystemMemory> = {}): SystemMemory => ({
+  availableBytes: 6 * G,
+  swapTotalBytes: 8 * G,
+  swapFreeBytes: 4 * G,
+  pressureSome: 0,
+  pressureFull: 0,
+  ...over,
+});
+const NOW = 10_000_000;
+const inst = (id: string, over: Partial<{ busy: boolean; mem: number; age: number; running: boolean }> = {}) => ({
+  id,
+  running: over.running ?? true,
+  busy: over.busy ?? false,
+  memoryBytes: over.mem ?? 400 * M,
+  startedAt: NOW - (over.age ?? 60 * 60_000),
+  lastRestartAt: 0,
+  lastUsedAt: 0,
+});
+
+describe("内存调度", () => {
+  it("读 /proc/meminfo 与内存压力", () => {
+    expect(parseMeminfo("MemAvailable:    5434880 kB\nSwapTotal:       8388604 kB\nSwapFree:        2489344 kB\n")).toEqual({
+      availableBytes: 5434880 * 1024,
+      swapTotalBytes: 8388604 * 1024,
+      swapFreeBytes: 2489344 * 1024,
+    });
+    expect(parsePressure("some avg10=3.50 avg60=0.00 avg300=0.12 total=1\nfull avg10=1.20 avg60=0 avg300=0 total=1")).toEqual({ pressureSome: 3.5, pressureFull: 1.2 });
+  });
+
+  it("压力等级", () => {
+    expect(pressureLevel(sys(), cfg)).toBe("ok");
+    expect(pressureLevel(sys({ availableBytes: 1.5 * G }), cfg)).toBe("tight");
+    expect(pressureLevel(sys({ swapFreeBytes: 0.5 * G }), cfg)).toBe("tight");
+    expect(pressureLevel(sys({ availableBytes: 0.5 * G, swapFreeBytes: 0.5 * G }), cfg)).toBe("critical");
+    expect(pressureLevel(sys({ pressureFull: 50 }), cfg)).toBe("critical");
+  });
+
+  it("软上限只在空闲且过了启动宽限期时停；刚启动的不动", () => {
+    expect(decide(sys(), [inst("a", { mem: 2 * G })], cfg, NOW).actions).toEqual([{ kind: "stop-idle", id: "a", reason: expect.any(String) }]);
+    expect(decide(sys(), [inst("a", { mem: 2 * G, age: 60_000 })], cfg, NOW).actions).toEqual([]);
+    expect(decide(sys(), [inst("a", { mem: 2 * G, busy: true })], cfg, NOW).actions).toEqual([]);
+  });
+
+  it("硬上限：忙也重启（启动一分钟后）", () => {
+    expect(decide(sys(), [inst("a", { mem: 3.2 * G, busy: true })], cfg, NOW).actions[0]?.kind).toBe("restart-busy");
+    expect(decide(sys(), [inst("a", { mem: 3.2 * G, busy: true, age: 10_000 })], cfg, NOW).actions).toEqual([]);
+  });
+
+  it("全机紧张：停占用最大的空闲实例、不再拉起新的；危急且都在忙：暂停占用最大的", () => {
+    const tight = decide(sys({ availableBytes: 1.5 * G }), [inst("a", { mem: 600 * M }), inst("b", { mem: 900 * M }), inst("c", { busy: true, mem: 2 * G })], cfg, NOW);
+    expect(tight.actions).toEqual([{ kind: "stop-idle", id: "b", reason: expect.any(String) }]);
+    expect(tight.canStart).toBe(false);
+    const critical = decide(sys({ availableBytes: 0.5 * G, swapFreeBytes: 0.2 * G }), [inst("a", { busy: true, mem: 1 * G }), inst("b", { busy: true, mem: 1.5 * G })], cfg, NOW);
+    expect(critical.actions).toEqual([{ kind: "suspend-busy", id: "b", reason: expect.any(String) }]);
+  });
+
+  it("并发上限与启动余量", () => {
+    const ten = Array.from({ length: 10 }, (_, i) => inst(`i${i}`));
+    expect(decide(sys(), ten, cfg, NOW).canStart).toBe(false);
+    expect(decide(sys(), ten.slice(0, 9), cfg, NOW).canStart).toBe(true);
+    expect(decide(sys({ availableBytes: 2.2 * G }), [], cfg, NOW).canStart).toBe(false);
+  });
+});
+
+/* ---------------- 实例：发消息、等回复、重启后接着干 ---------------- */
+
+class FakeAgy {
+  steps: AgyStep[] = [];
+  procs: FakeProc[] = [];
+  convo = "conv-1";
+}
+
+class FakeProc implements AgyProc {
+  dead = false;
+  typed: string[] = [];
+  busyUntil = 0;
+  constructor(
+    readonly world: FakeAgy,
+    readonly pid: number,
+    readonly startedAt: number,
+    private readonly clock: { t: number },
+    readonly argv: readonly string[],
+    private readonly behaviour: (proc: FakeProc, text: string) => void,
+  ) {}
+  exited() {
+    return this.dead;
+  }
+  async write(data: string) {
+    if (this.dead) throw new Error("dead");
+    const m = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data);
+    if (m !== null) this.typed.push(m[1]!);
+    else if (data === "\r" && this.typed.length > 0) this.behaviour(this, this.typed.at(-1)!);
+  }
+  screen() {
+    return [this.clock.t < this.busyUntil ? "esc to cancel" : "? for shortcuts"];
+  }
+  async stop() {
+    this.dead = true;
+  }
+}
+
+function setup(behaviour: (proc: FakeProc, text: string) => void) {
+  const clock = { t: 1_000_000 };
+  const world = new FakeAgy();
+  const logs: string[] = [];
+  const instance = new AgyInstance(
+    {
+      launch: async (argv) => {
+        const p = new FakeProc(world, 100 + world.procs.length, clock.t, clock, argv, behaviour);
+        world.procs.push(p);
+        return p;
+      },
+      discoverConversation: async () => world.convo,
+      readSteps: (_id, after) => world.steps.filter((s) => s.idx > after),
+      admit: async () => {},
+      persist: () => {},
+      log: (m) => logs.push(m),
+      now: () => clock.t,
+      sleep: async (ms) => {
+        clock.t += ms;
+      },
+    },
+    { id: "agy-1", model: "claude-opus-5-5-low", stallMs: 60_000 },
+  );
+  return { instance, world, clock, logs };
+}
+
+describe("受管 agy 实例", () => {
+  it("发消息、等这一轮做完、取回回复；第二条排队，接在后面", async () => {
+    const { instance, world, clock } = setup((proc, text) => {
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: `回：${text}` });
+      proc.busyUntil = clock.t + 3_000;
+    });
+    const [a, b] = await Promise.all([instance.send("第一条"), instance.send("第二条")]);
+    expect(a.replies).toEqual(["回：第一条"]);
+    expect(b.replies).toEqual(["回：第二条"]);
+    expect(world.procs[0]!.argv).toEqual(["--mode", "auto", "--model", "claude-opus-5-5-low"]);
+  });
+
+  it("这一轮中途进程被停：接回原会话（--conversation）并补「继续」", async () => {
+    let round = 0;
+    const { instance, world, clock } = setup((proc, text) => {
+      round++;
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      if (round === 1) {
+        world.steps.push({ idx: n + 1, type: 132, status: 2, kind: "tool" });
+        proc.busyUntil = Number.POSITIVE_INFINITY;
+        // 5 秒后被内存调度停掉
+        setTimeout(() => void instance.restart("超过硬上限"), 0);
+      } else {
+        world.steps[n - 1] = { ...world.steps[n - 1]!, status: 6 };
+        world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: "接着做完了" });
+        proc.busyUntil = clock.t + 2_000;
+      }
+    });
+    const result = await instance.send("长任务");
+    expect(result.restarts).toBe(1);
+    expect(result.replies).toEqual(["接着做完了"]);
+    expect(world.procs[1]!.argv).toContain("--conversation");
+    expect(world.procs[1]!.typed).toEqual(["继续"]);
+  });
+
+  it("消息还没进会话就被停：重启后重发原消息，不发「继续」", async () => {
+    let launched = 0;
+    const { instance, world, clock } = setup((proc, text) => {
+      launched++;
+      if (launched === 1) {
+        proc.dead = true;
+        return;
+      }
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: "好" });
+      proc.busyUntil = clock.t + 1_000;
+    });
+    const result = await instance.send("你好");
+    expect(result.replies).toEqual(["好"]);
+    expect(world.procs[1]!.typed).toEqual(["你好"]);
+  });
+
+  it("卡死：长时间没有进展就重启并补「继续」", async () => {
+    let round = 0;
+    const { instance, world, clock, logs } = setup((proc, text) => {
+      round++;
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      if (round === 1) {
+        world.steps.push({ idx: n + 1, type: 15, status: 8, kind: "reply" });
+        proc.busyUntil = Number.POSITIVE_INFINITY;
+      } else {
+        world.steps[n - 1] = { ...world.steps[n - 1]!, status: 6 };
+        world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: "恢复后完成" });
+        proc.busyUntil = clock.t + 1_000;
+      }
+    });
+    const result = await instance.send("会卡住的任务");
+    expect(result.replies).toEqual(["恢复后完成"]);
+    expect(logs.some((l) => l.includes("卡死"))).toBe(true);
+  });
+});
+
+import { agyModelId, newUserText, parseAgyModels } from "../src/agy/provider.ts";
+
+describe("agy-tui 模型供应商", () => {
+  it("agy models 归并成模型族，档位做推理强度", () => {
+    const f = parseAgyModels("Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n");
+    expect(f).toEqual([
+      { id: "gemini-4-neon", name: "Gemini Neon", efforts: ["low", "high"] },
+      { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", efforts: [] },
+      { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", efforts: [] },
+    ]);
+    expect(agyModelId(f, "gemini-4-neon", "low")).toBe("gemini-4-neon-low");
+    expect(agyModelId(f, "gemini-4-neon", undefined)).toBe("gemini-4-neon-high");
+    expect(agyModelId(f, "gemini-pro-orchestrator", "high")).toBe("gemini-pro-orchestrator");
+  });
+
+  it("只转交上一条回复之后真正的消息，DSH 注入的上下文不打进 agy", () => {
+    const m = (role: string, text: string, kind?: string) => ({ role, content: [{ type: "text", text }], ...(kind === undefined ? {} : { source: { kind } }) });
+    const messages = [m("user", "旧"), m("assistant", "旧回复"), m("user", "<system-reminder>技能清单</system-reminder>", "runtime-context"), m("user", "新消息", "user"), m("user", "组长：再查一下", "agent-message")];
+    expect(newUserText(messages as never)).toBe("新消息\n\n组长：再查一下");
+  });
+});
+
+describe("后台任务", () => {
+  it("状态栏有「N task(s)」时算在等后台任务", () => {
+    expect(classifyAgyScreen([">", "? for shortcuts      auto · Claude Opus 5.5 · low · 1 task(s) · /tasks"])).toBe("waiting");
+  });
+
+  it("回合停了但还有后台任务：等它做完再交回（包括后台任务结束后 agy 自己接着说的话）", async () => {
+    const { instance, world, clock } = setup((proc, text) => {
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: "已在后台运行，完成后回复" });
+      const waitingUntil = clock.t + 40_000;
+      proc.screen = () => {
+        if (clock.t < waitingUntil) return ["? for shortcuts · 1 task(s) · /tasks"];
+        if (world.steps.length === n + 2) world.steps.push({ idx: n + 2, type: 15, status: 3, kind: "reply", text: "bg-77" });
+        return ["? for shortcuts"];
+      };
+    });
+    const result = await instance.send("后台跑");
+    expect(result.replies).toEqual(["已在后台运行，完成后回复", "bg-77"]);
+  });
+});
