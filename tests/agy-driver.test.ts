@@ -85,7 +85,7 @@ const inst = (id: string, over: Partial<{ busy: boolean; mem: number; age: numbe
   memoryBytes: over.mem ?? 400 * M,
   startedAt: NOW - (over.age ?? 60 * 60_000),
   lastRestartAt: 0,
-  lastUsedAt: 0,
+  lastUsedAt: NOW - 60_000,
 });
 
 describe("内存调度", () => {
@@ -314,5 +314,52 @@ describe("后台任务", () => {
     });
     const result = await instance.send("后台跑");
     expect(result.replies).toEqual(["已在后台运行，完成后回复", "bg-77"]);
+  });
+});
+
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as pjoin } from "node:path";
+import { execFile } from "node:child_process";
+import { startToolBridge } from "../src/agy/tool-bridge.ts";
+
+describe("dsh-tool 命令行桥", () => {
+  it("列工具、看说明、以会话身份调用；口令或会话不对就拒绝", async () => {
+    process.env["DSH_HOME"] = await mkdtemp(pjoin(tmpdir(), "dsh-bridge-"));
+    const calls: unknown[] = [];
+    const bridge = await startToolBridge({
+      tools: (sid) => (sid === "s1" ? [{ name: "send_message", description: "给智能体发消息\n第二行", parameters: { type: "object" } }] : undefined),
+      call: async (sid, name, args) => {
+        calls.push([sid, name, args]);
+        return { isError: false, text: "已发送" };
+      },
+      log: () => {},
+    });
+    const run = (...args: string[]) =>
+      new Promise<{ code: number; out: string; err: string }>((resolve) =>
+        execFile(process.execPath, [bridge.info.cli, ...args], { env: { PATH: process.env["PATH"] ?? "" } }, (e, out, err) =>
+          resolve({ code: (e as { code?: number } | null)?.code ?? 0, out, err }),
+        ),
+      );
+    try {
+      expect((await run("--session", "s1", "list")).out).toBe("send_message\t给智能体发消息\n");
+      expect((await run("--session", "s1", "help", "send_message")).out).toContain('"type": "object"');
+      const ok = await run("--session", "s1", "send_message", '{"agent":"a","message":"hi"}');
+      expect(ok).toMatchObject({ code: 0, out: "已发送\n" });
+      expect(calls).toEqual([["s1", "send_message", { agent: "a", message: "hi" }]]);
+      expect((await run("--session", "nope", "list")).code).toBe(1);
+      expect((await run("--session", "s1", "rm_rf", "{}")).code).toBe(1);
+    } finally {
+      await bridge.close();
+      delete process.env["DSH_HOME"];
+    }
+  });
+});
+
+describe("空闲回收", () => {
+  it("空闲超过 30 分钟就停掉", () => {
+    const idle = { ...inst("a"), lastUsedAt: NOW - 31 * 60_000 };
+    expect(decide(sys(), [idle], cfg, NOW).actions[0]).toMatchObject({ kind: "stop-idle", id: "a" });
+    expect(decide(sys(), [{ ...idle, lastUsedAt: NOW - 5 * 60_000 }], cfg, NOW).actions).toEqual([]);
   });
 });

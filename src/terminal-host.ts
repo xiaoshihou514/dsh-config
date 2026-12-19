@@ -26,7 +26,7 @@
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 import z from "@deepseek-ai/schemastery";
@@ -47,6 +47,7 @@ import { AgyManager } from "./agy/manager.ts";
 import { DEFAULT_MEMORY_CONFIG, processMemory, readSystemMemory, type MemoryConfig } from "./agy/memory.ts";
 import { readAgySteps } from "./agy/conversation.ts";
 import { AGY_PROVIDER, AgyTuiAdapter } from "./agy/provider.ts";
+import { bridgePreamble, contentText, newCallId, startToolBridge, type BridgeInfo, type BridgeTool } from "./agy/tool-bridge.ts";
 import { DEFAULT_MAPPINGS } from "./terminal/keymap.ts";
 import { loadKittyConfigText, parseKittyConfig, type KittyConfig } from "./terminal/kitty-config.ts";
 import { processStartMs, readPaneProcess, type PaneProcess } from "./terminal/proc.ts";
@@ -615,6 +616,7 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
     cols: number,
     rows: number,
     command?: readonly string[],
+    extraEnv?: Record<string, string>,
   ): Promise<PaneRecord> => {
     const config = await kittyConfig();
     const shell = command?.[0] ?? (await resolveShell(config.shell));
@@ -623,7 +625,7 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
       if (value !== undefined && !key.startsWith("DSH_SESSION") && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
     }
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "dsh-terminal", DSH_TERMINAL_SESSION: sessionId });
-    if (command !== undefined) Object.assign(env, { AGY_WRAP_DISABLE: "1", __AGY_WRAPPED: "1" });
+    if (command !== undefined) Object.assign(env, { AGY_WRAP_DISABLE: "1", __AGY_WRAPPED: "1" }, extraEnv ?? {});
     const term = await host.subprocess.spawnTerminal({
       argv: command === undefined ? [shell] : [...command],
       cwd,
@@ -1020,7 +1022,16 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
             scheduleSave();
           }
           const cwd = (await isDirectory(owner.cwd)) ? owner.cwd : homedir();
-          const pane = await spawnPane(ownerId, entry.paneId, cwd, 120, 40, ["agy", ...argv]);
+          const bridgeEnv: Record<string, string> =
+            bridge === undefined
+              ? {}
+              : {
+                  DSH_AGY_SESSION: ownerId,
+                  DSH_TOOL_SOCKET: bridge.socket,
+                  DSH_TOOL_TOKEN: bridge.token,
+                  PATH: `${dirname(bridge.cli)}${delimiter}${process.env["PATH"] ?? ""}`,
+                };
+          const pane = await spawnPane(ownerId, entry.paneId, cwd, 120, 40, ["agy", ...argv], bridgeEnv);
           pane.managed = ownerId;
           for (const wake of [...(agyStartWaiters.get(entry.paneId) ?? [])]) wake();
           void publish();
@@ -1062,7 +1073,8 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
         scheduleSave();
         if (instance.running && instance.state !== "busy") await instance.stop("换模型");
       }
-      const turn = instance.send(text);
+      // 新的 agy 会话：第一条消息前附上 DSH 协作说明（怎么用 dsh-tool）
+      const turn = instance.send(instance.conversationId === undefined && bridge !== undefined ? bridgePreamble(bridge, ownerId) + text : text);
       if (signal === undefined) return turn;
       return await new Promise<Awaited<typeof turn>>((resolve, reject) => {
         const abort = () => {
@@ -1082,6 +1094,50 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
   if (llm !== undefined) {
     ctx.effect(() => llm.registerAdapter([AGY_PROVIDER], new AgyTuiAdapter(agyRunner)), "dsh-config: agy-tui provider");
   }
+  // agy 调 DSH 工具的桥（dsh-tool 命令行 + 本机套接字）
+  let bridge: BridgeInfo | undefined;
+  const services = ctx as unknown as {
+    get(name: string): unknown;
+  };
+  type ToolsLike = {
+    getAll(scope?: unknown): readonly BridgeTool[];
+    execute(input: unknown): Promise<{ results: readonly { result: { isError: boolean; content: { type: string; text?: string }[] } }[] }>;
+  };
+  type AgentsLike = { get(id: string): unknown };
+  void startToolBridge({
+    tools: (sessionId) => {
+      const agent = (services.get("agents") as AgentsLike | undefined)?.get(sessionId);
+      const tools = services.get("tools") as ToolsLike | undefined;
+      if (agent === undefined || tools === undefined) return undefined;
+      return tools.getAll(agent).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    },
+    call: async (sessionId, name, args, signal) => {
+      const agent = (services.get("agents") as AgentsLike | undefined)?.get(sessionId);
+      const tools = services.get("tools") as ToolsLike | undefined;
+      if (agent === undefined || tools === undefined) return { isError: true, text: "会话的智能体不在运行" };
+      const batch = await tools.execute({
+        calls: [{ type: "tool-call", id: newCallId(), name, arguments: JSON.stringify(args) }],
+        signal,
+        agent,
+      });
+      const result = batch.results[0]?.result;
+      return result === undefined ? { isError: true, text: "没有结果" } : { isError: result.isError, text: contentText(result.content) };
+    },
+    log: (m) => logger.info("%s", m),
+  }).then(
+    (started) => {
+      bridge = started.info;
+      try {
+        ctx.effect(() => () => void started.close(), "dsh-config: agy tool bridge");
+      } catch {
+        // 插件已经在卸载：直接关掉
+        bridge = undefined;
+        void started.close();
+      }
+    },
+    (error: unknown) => logger.warn("agy 工具桥启动失败：%s", String(error)),
+  );
+
   const agyTimer = setInterval(() => void agyManager.tick(), 5_000);
   ctx.effect(() => () => clearInterval(agyTimer), "dsh-config: agy scheduler");
 

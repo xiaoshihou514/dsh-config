@@ -39,6 +39,8 @@ export interface MemoryConfig {
   /** 拉起一个新 agy 预计要的内存（启动约 350M）。 */
   startCostBytes: number;
   maxInstances: number;
+  /** 空闲多久就停掉（下次用时接回原会话）；0 为不停。 */
+  idleStopMs: number;
 }
 
 const G = 1024 ** 3;
@@ -58,6 +60,7 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   idleStopFloorBytes: 500 * M,
   startCostBytes: 500 * M,
   maxInstances: 10,
+  idleStopMs: 30 * 60_000,
 };
 
 export interface SystemMemory {
@@ -131,6 +134,9 @@ export function decide(sys: SystemMemory, instances: readonly InstanceView[], cf
       touched.add(i.id);
     } else if (!i.busy && i.memoryBytes >= cfg.softLimitBytes && uptime >= cfg.startGraceMs && cooled(i)) {
       actions.push({ kind: "stop-idle", id: i.id, reason: `空闲且占用 ${fmt(i.memoryBytes)} 超过软上限` });
+      touched.add(i.id);
+    } else if (!i.busy && cfg.idleStopMs > 0 && now - Math.max(i.lastUsedAt, i.startedAt) >= cfg.idleStopMs) {
+      actions.push({ kind: "stop-idle", id: i.id, reason: `空闲超过 ${Math.round(cfg.idleStopMs / 60_000)} 分钟` });
       touched.add(i.id);
     }
   }
