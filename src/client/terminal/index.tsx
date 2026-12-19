@@ -113,17 +113,67 @@ export function TerminalFrame({ children }: { hero: boolean; children?: ReactNod
         <TerminalWorkspace key={sessionId} sessionId={sessionId} />
       ) : kind === "agy" && sessionId !== undefined ? (
         // agy-tui 会话：上面看 agy 在终端里干活，下面照常用 DSH 的对话与输入框（发给 agy 的消息走这里）
-        <div className="dsct-agy-split">
-          <PluginStyle name="terminal" css={TERMINAL_CSS} />
-          <div className="dsct-agy-term">
-            <TerminalWorkspace key={sessionId} sessionId={sessionId} />
-          </div>
-          <div className="dsct-agy-chat">{children}</div>
-        </div>
+        <AgySplit sessionId={sessionId}>{children}</AgySplit>
       ) : (
         children
       )}
     </>
+  );
+}
+
+const SPLIT_KEY = "dsh-config.agy-split";
+const readRatio = (): number => {
+  const value = Number(globalThis.localStorage?.getItem(SPLIT_KEY));
+  return Number.isFinite(value) && value >= 0.2 && value <= 0.8 ? value : 0.55;
+};
+
+/** agy-tui 会话：左边 agy 的终端，右边 DSH 的对话与输入框，中间的分隔条可拖动（比例记在本机）。 */
+function AgySplit({ sessionId, children }: { sessionId: string; children?: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [ratio, setRatio] = useState(readRatio);
+  const [dragging, setDragging] = useState(false);
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const box = root.current?.getBoundingClientRect();
+    if (box === undefined) return;
+    setDragging(true);
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    let latest = ratio;
+    const move = (e: PointerEvent) => {
+      latest = Math.min(0.8, Math.max(0.2, (e.clientX - box.left) / box.width));
+      setRatio(latest);
+    };
+    const up = () => {
+      setDragging(false);
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+      globalThis.localStorage?.setItem(SPLIT_KEY, String(latest));
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  };
+  return (
+    <div ref={root} className={`dsct-agy-split${dragging ? " dragging" : ""}`}>
+      <PluginStyle name="terminal" css={TERMINAL_CSS} />
+      <div className="dsct-agy-term" style={{ flexBasis: `${ratio * 100}%` }}>
+        <TerminalWorkspace key={sessionId} sessionId={sessionId} />
+      </div>
+      <div
+        className="dsct-agy-divider"
+        role="separator"
+        aria-orientation="vertical"
+        title="拖动调整宽度，双击恢复"
+        onPointerDown={onPointerDown}
+        onDoubleClick={() => {
+          setRatio(0.55);
+          globalThis.localStorage?.removeItem(SPLIT_KEY);
+        }}
+      />
+      <div className="dsct-agy-chat">{children}</div>
+    </div>
   );
 }
 

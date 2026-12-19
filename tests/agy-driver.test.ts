@@ -103,7 +103,8 @@ describe("内存调度", () => {
     expect(pressureLevel(sys({ availableBytes: 1.2 * G }), cfg)).toBe("tight");
     // 交换用满但内存充足（2026-12-19 实况：可用 2.4G、交换剩 0.25G）不算紧张；内存也少了才算
     expect(pressureLevel(sys({ availableBytes: 2.4 * G, swapFreeBytes: 0.25 * G }), cfg)).toBe("ok");
-    expect(pressureLevel(sys({ availableBytes: 2 * G, swapFreeBytes: 0.25 * G }), cfg)).toBe("tight");
+    expect(pressureLevel(sys({ availableBytes: 1.7 * G, swapFreeBytes: 0.25 * G }), cfg)).toBe("tight");
+    expect(pressureLevel(sys({ availableBytes: 2.1 * G, swapFreeBytes: 0.2 * G }), cfg)).toBe("ok");
     expect(pressureLevel(sys({ availableBytes: 0.5 * G, swapFreeBytes: 0.5 * G }), cfg)).toBe("critical");
     expect(pressureLevel(sys({ pressureFull: 50 }), cfg)).toBe("critical");
   });

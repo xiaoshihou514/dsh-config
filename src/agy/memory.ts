@@ -83,7 +83,7 @@ export function pressureLevel(sys: SystemMemory, cfg: MemoryConfig): PressureLev
   // 交换快满只在内存也不宽裕时才算紧张（很多机器交换常年用满，但可用内存还很充足）
   if (
     sys.availableBytes < cfg.tightAvailableBytes ||
-    (swapLow && sys.availableBytes < cfg.tightAvailableBytes * 1.5) ||
+    (swapLow && sys.availableBytes < cfg.tightAvailableBytes * 1.2) ||
     sys.pressureSome >= cfg.tightPressure
   )
     return "tight";
