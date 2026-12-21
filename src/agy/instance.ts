@@ -188,21 +188,74 @@ export class AgyInstance {
     return steps === null ? -1 : steps.reduce((m, s) => Math.max(m, s.idx), -1);
   }
 
+  /** 已经交回 DSH 的最后一步（之后 agy 自己接着做的内容，下一轮一并交回）。 */
+  private deliveredIdx: number | undefined;
+
+  /** 等 agy 空下来（它可能在处理自己的定时任务、子代理通知）；期间进程没了就接回。 */
+  private async waitIdle(proc: AgyProc): Promise<AgyProc> {
+    let lastChange = this.deps.now();
+    let lastSignature = "";
+    let quiet = 0;
+    for (;;) {
+      if (this.proc !== proc || proc.exited()) {
+        proc = await this.ensureRunning();
+        this.state = "busy";
+      }
+      const lines = proc.screen();
+      const screen = classifyAgyScreen(lines);
+      if (screen === "idle" || screen === "waiting") {
+        if (++quiet >= 2) return proc;
+      } else quiet = 0;
+      const signature = `${lines.join("\n").length}|${lines.at(-1) ?? ""}|${this.lastIdx()}`;
+      if (signature !== lastSignature) {
+        lastSignature = signature;
+        lastChange = this.deps.now();
+      }
+      if (screen === "busy") this.note = "agy 正在处理它自己的事（定时任务 / 子代理通知），等它空下来再发";
+      if (this.deps.now() - lastChange > this.stallMs) {
+        this.deps.log(`${this.id}: 等空闲时 ${Math.round(this.stallMs / 60_000)} 分钟没有任何进展，当卡死处理`);
+        lastChange = this.deps.now();
+        await this.restart("卡死");
+      }
+      await this.deps.sleep(1000);
+    }
+  }
+
+  /** 交回的回复：这一轮的，加上上次交回之后 agy 自己接着做时说的（最多附最近 3 段）。 */
+  private collect(userIdx: number | undefined, since: number): Pick<AgyTurnResult, "replies" | "errors"> {
+    if (this.conversationId === undefined) return { replies: [], errors: [] };
+    const from = Math.min(this.deliveredIdx ?? since, since);
+    const steps = this.deps.readSteps(this.conversationId, from) ?? [];
+    const cut = userIdx ?? since;
+    const earlier = steps.filter((s) => s.idx <= cut && s.kind === "reply" && s.text !== undefined).map((s) => s.text!);
+    const view = userIdx === undefined ? viewTurn(steps, since) : viewTurn(steps, userIdx - 1);
+    const replies = userIdx === undefined ? steps.filter((s) => s.idx > since && s.kind === "reply" && s.text !== undefined).map((s) => s.text!) : view.replies;
+    this.deliveredIdx = steps.reduce((m, s) => Math.max(m, s.idx), from);
+    const extra = earlier.slice(-3);
+    return {
+      replies: extra.length === 0 ? replies : [`（在这之前 agy 自己接着做了一些事：）\n\n${extra.join("\n\n")}`, ...replies],
+      errors: view.errors,
+    };
+  }
+
   private async sendNow(text: string): Promise<AgyTurnResult> {
     let proc = await this.ensureRunning();
     this.state = "busy";
     this.lastUsedAt = this.deps.now();
+    this.deliveredIdx ??= this.lastIdx();
     let restarts = 0;
+    proc = await this.waitIdle(proc);
     let since = this.lastIdx();
     let match: string | undefined = text;
     let userIdx: number | undefined;
     let typedAt = this.deps.now();
-    let resent = false;
-    let reEntered = false;
+    let enters = 0;
     let stable = 0;
     let lastChange = this.deps.now();
     let lastSignature = "";
+    let unconfirmed = false;
     try {
+      this.note = "已把消息打进 agy";
       await this.type(proc, text);
       for (;;) {
         await this.deps.sleep(1000);
@@ -214,6 +267,7 @@ export class AgyInstance {
           proc = await this.ensureRunning();
           this.state = "busy";
           this.note = userIdx === undefined ? "agy 已接回，重发消息" : "agy 已接回，补「继续」";
+          proc = await this.waitIdle(proc);
           if (userIdx === undefined) {
             // 消息可能已经进了会话库（只是还没认出来）：先看一眼
             const view = this.conversationId === undefined ? undefined : viewTurn(this.deps.readSteps(this.conversationId, since) ?? [], since, match);
@@ -243,7 +297,7 @@ export class AgyInstance {
           lastSignature = signature;
           lastChange = this.deps.now();
         }
-        if (userIdx === undefined) {
+        if (userIdx === undefined && !unconfirmed) {
           if (view.userIdx !== undefined) {
             this.note = "agy 已收到消息，正在处理";
             userIdx = view.userIdx;
@@ -252,37 +306,40 @@ export class AgyInstance {
             this.lastUsedAt = this.deps.now();
           } else {
             const waited = this.deps.now() - typedAt;
-            if (!reEntered && waited > 8_000 && screen === "idle" && pendingInput(lines, text)) {
-              reEntered = true;
+            const idle = screen === "idle" || screen === "waiting";
+            if (idle && pendingInput(lines, text) && waited > 8_000 + enters * 20_000 && enters < 3) {
+              enters++;
               this.deps.log(`${this.id}: 回车没生效，再按一次`);
               await proc.write("\r");
-            } else if (!resent && waited > 60_000 && screen === "idle" && !pendingInput(lines, text)) {
-              resent = true;
-              this.deps.log(`${this.id}: 消息没有进会话，重发一次`);
-              await this.type(proc, text);
-              typedAt = this.deps.now();
-            } else if (waited > 150_000) {
-              throw new Error("消息没能送进 agy");
+            } else if (idle && !pendingInput(lines, text) && this.deps.now() - lastChange > 90_000) {
+              // agy 空着、输入框里也没有，但会话库里认不出这条消息（可能和别的消息合并了）：
+              // 不重发（免得重复），按已送达处理，把这段时间的回复交回去
+              this.deps.log(`${this.id}: 没认出消息落进会话库，按已送达处理`);
+              unconfirmed = true;
+              lastChange = this.deps.now();
+            } else {
+              if (!idle) this.note = "agy 正忙，消息在它的输入队列里";
+              continue;
             }
-            continue;
+            if (!unconfirmed) continue;
           }
         }
         const done = !view.busy && screen === "idle";
         stable = done ? stable + 1 : 0;
         if (stable >= 2) {
           this.lastUsedAt = this.deps.now();
-          return { replies: view.replies, errors: view.errors, restarts };
+          return { ...this.collect(userIdx, since), restarts };
         }
         // 只剩后台任务（如开着的开发服务器）：等它们，但太久没动静就先把已有回复交回去
         if (!view.busy && screen === "waiting") {
           this.note = "agy 在等后台任务";
           if (this.deps.now() - lastChange > this.waitCapMs) {
             this.deps.log(`${this.id}: 后台任务久未结束，先交回已有回复`);
-            return { replies: view.replies, errors: view.errors, restarts };
+            return { ...this.collect(userIdx, since), restarts };
           }
           continue;
         }
-        if (this.deps.now() - lastChange > this.stallMs) {
+        if (!done && this.deps.now() - lastChange > this.stallMs) {
           this.deps.log(`${this.id}: ${Math.round(this.stallMs / 60_000)} 分钟没有任何进展，当卡死处理`);
           lastChange = this.deps.now();
           await this.restart("卡死");

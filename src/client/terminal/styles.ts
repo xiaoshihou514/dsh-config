@@ -226,15 +226,14 @@ export const TERMINAL_CSS = `
   border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: 0 6px 20px rgba(0,0,0,.18);
   font-size: 12px; line-height: 1.5; cursor: pointer;
 }
-.dsct-agy-split { display: flex; flex-direction: row; height: 100%; min-height: 0; min-width: 0; }
-.dsct-agy-split.dragging { cursor: col-resize; user-select: none; }
-.dsct-agy-split.dragging .dsct-agy-term, .dsct-agy-split.dragging .dsct-agy-chat { pointer-events: none; }
-.dsct-agy-term { flex: 0 0 55%; min-width: 240px; position: relative; display: flex; flex-direction: column; overflow: hidden; }
-.dsct-agy-term > * { flex: 1 1 auto; min-height: 0; }
-.dsct-agy-divider { flex: 0 0 5px; cursor: col-resize; background: var(--dsh-color-border, rgba(127,127,127,.25)); transition: background .15s; }
-.dsct-agy-divider:hover, .dsct-agy-split.dragging .dsct-agy-divider { background: var(--dsh-color-primary, #4c8bf5); }
-.dsct-agy-chat { flex: 1 1 0; min-width: 320px; overflow: hidden; display: flex; flex-direction: column; }
-.dsct-agy-chat > * { flex: 1 1 auto; min-height: 0; }
+.dsct-agy-flip { position: relative; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
+.dsct-agy-face { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; transition: opacity .18s ease; }
+.dsct-agy-face > * { flex: 1 1 auto; min-height: 0; }
+/* 隐藏的一面保留尺寸（终端不会被缩成 0 行 0 列），只是看不见、点不到 */
+.dsct-agy-flip.show-chat .dsct-agy-term, .dsct-agy-flip.show-terminal .dsct-agy-chat { visibility: hidden; opacity: 0; pointer-events: none; }
+.dsct-agy-toggle { position: absolute; top: 10px; left: 14px; z-index: 5; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12px; line-height: 18px; cursor: pointer; border: 1px solid var(--dsh-color-border, rgba(127,127,127,.35)); background: var(--dsh-color-bg-elevated, rgba(255,255,255,.92)); color: inherit; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+.dsct-agy-flip.show-terminal .dsct-agy-toggle { top: auto; left: auto; bottom: 12px; right: 18px; background: rgba(40,44,52,.92); color: #dfe3ea; border-color: rgba(255,255,255,.18); }
+.dsct-agy-toggle:hover { border-color: var(--dsh-color-primary, #4c8bf5); }
 `;
 
 

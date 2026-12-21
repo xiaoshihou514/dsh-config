@@ -107,8 +107,11 @@ export interface TurnView {
  */
 export function viewTurn(steps: readonly AgyStep[], since: number, matchText?: string): TurnView {
   const norm = (s: string | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
+  // 只比开头：agy 可能截断、改写空白，或把排队的几条消息合在一起
+  const head = (s: string) => s.slice(0, 60);
+  const same = (a: string, b: string) => a === b || a.startsWith(head(b)) || b.startsWith(head(a));
   const user = steps.find(
-    (s) => s.idx > since && s.kind === "user" && (matchText === undefined || norm(s.text) === norm(matchText)),
+    (s) => s.idx > since && s.kind === "user" && (matchText === undefined || (norm(s.text) !== "" && same(norm(s.text), norm(matchText)))),
   );
   const lastIdx = steps.reduce((m, s) => Math.max(m, s.idx), since);
   if (user === undefined) return { busy: steps.some((s) => s.idx > since && BUSY_STATUSES.has(s.status)), replies: [], errors: [], lastIdx };

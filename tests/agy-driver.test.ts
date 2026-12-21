@@ -367,3 +367,36 @@ describe("空闲回收", () => {
     expect(decide(sys(), [{ ...idle, lastUsedAt: NOW - 5 * 60_000 }], cfg, NOW).actions).toEqual([]);
   });
 });
+
+describe("与 agy 自己的活动同步", () => {
+  it("agy 正忙（自己的定时任务）时先等它空下来再打字；它自己说的话下一轮一并交回", async () => {
+    let busyUntil = 0;
+    const { instance, world, clock } = setup((proc, text) => {
+      expect(clock.t).toBeGreaterThanOrEqual(busyUntil);
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text });
+      world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: `回：${text}` });
+      proc.busyUntil = clock.t + 2_000;
+    });
+    await instance.send("第一条");
+    // agy 自己被子代理通知唤醒，做了一轮
+    world.steps.push({ idx: world.steps.length, type: 101, status: 3, kind: "system", text: "[Message] 子代理完成" });
+    world.steps.push({ idx: world.steps.length, type: 15, status: 3, kind: "reply", text: "子代理的结果已汇总" });
+    busyUntil = clock.t + 30_000;
+    world.procs[0]!.busyUntil = busyUntil;
+    const second = await instance.send("第二条");
+    expect(second.replies).toEqual(["（在这之前 agy 自己接着做了一些事：）\n\n子代理的结果已汇总", "回：第二条"]);
+  });
+
+  it("认不出消息落进会话库时不报错、不重发", async () => {
+    const { instance, world, clock } = setup((proc) => {
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text: "被 agy 改写过的内容" });
+      world.steps.push({ idx: n + 1, type: 15, status: 3, kind: "reply", text: "照样做完了" });
+      proc.busyUntil = clock.t + 1_000;
+    });
+    const result = await instance.send("原始消息");
+    expect(result.replies).toEqual(["照样做完了"]);
+    expect(world.procs[0]!.typed).toEqual(["原始消息"]);
+  });
+});

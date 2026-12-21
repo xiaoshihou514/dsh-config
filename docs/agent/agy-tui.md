@@ -4,7 +4,7 @@
 
 ## 怎么用
 
-- **直接聊**：新会话的模型选「反重力（终端）」组里的模型（如 `Claude Opus 5.5（agy）`）。会话上面是 agy 的终端，下面是 DSH 的对话与输入框；推理强度就是 agy 的档位（low / medium / high …）。
+- **直接聊**：新会话的模型选「反重力（终端）」组里的模型（如 `Claude Opus 5.5（agy）`）。会话默认显示 DSH 的对话与输入框，左上角「agy 终端」按钮翻转到 agy 的终端（终端里右下角「对话」翻回来）；推理强度就是 agy 的档位（low / medium / high …）。
 - **当组员 / 子代理**：组长调 `subagent` 或 `spawn_teammate` 时给 `provider: agy-tui`、`model: <模型族>`（要先加进「子智能体可选模型」`allowedModels`）。组员做完会自动向组长汇报。
 - **当组长**：agy 会话的第一条消息前会附上说明，agy 用终端命令 `dsh-tool --session <会话 id> list | help <工具> | <工具> '<JSON>'` 调 DSH 的工具（`subagent`、`send_message`、`list_agents`、团队任务板……），以这个 DSH 会话的智能体身份执行，权限与审批照常。组员的汇报作为新消息送回 agy。
 
