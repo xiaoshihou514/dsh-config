@@ -29,6 +29,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-plugin-manager':
         specifier: 0.3.0-rc.1
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: 0.3.0-rc.1
+        version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
       '@deepseek-ai/dsh-client-ui-renderer':
         specifier: 0.3.0-rc.1
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
@@ -288,6 +291,11 @@ packages:
 
   '@deepseek-ai/dsh-client-ui-plugin-manager@0.3.0-rc.1':
     resolution: {integrity: sha512-XeMtSCLzJ+GR6vqjGTPbCP243fhD+Pc7dJ0bpnZkMoJqeNnqAu7+o0a3sgFLNkEwfGsJz7G03oKEIhEki58yPA==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0
+
+  '@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.1':
+    resolution: {integrity: sha512-oGytZLqlAxZpu66bC+1uwt1R7wwY0wTvbzS1w+Z+i7kyhptqXS7hcv3ZapLVwaVDy364rSJtXon60coPbYoY9w==}
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.0
 
@@ -1101,6 +1109,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -1625,12 +1634,15 @@ packages:
 
   yuku-ast@0.8.7:
     resolution: {integrity: sha512-h6+4bDfyootiMB9vckk5uKo5r5j0GHrkr17FQTDNfEsFT3DWlN9uu1HJwQwc64pgmLCI945fWM3lbTIqxjT3GQ==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-codegen@0.8.7:
     resolution: {integrity: sha512-adwDZSh8oVDzhE6Du9PwVWxcOxeV0e2EVhUuMKWfhSY4wkrDq9eqixlxFF3l/XGUV1E7UFzhpz9393MUumkyNw==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-parser@0.8.7:
     resolution: {integrity: sha512-vRD9nwt4L3aYpxNqeSC4WqLv58xrXef0Ong1Mc45CTXTIpvLafx7JO05sczmQZwdLEZvywrLOGdNC5+Rp5N1BQ==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   zod@4.6.6:
     resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
@@ -1840,6 +1852,10 @@ snapshots:
       zod: 4.6.6
     transitivePeerDependencies:
       - '@deepseek-ai/dsh-error'
+
+  '@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.0(@deepseek-ai/cordis-plugin-include@1.2.0)(@deepseek-ai/cordis-plugin-loader@1.2.0(@deepseek-ai/cordis@4.2.0)(node-addon-require-builtin@0.1.10))
 
   '@deepseek-ai/dsh-client-ui-renderer@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)':
     dependencies:

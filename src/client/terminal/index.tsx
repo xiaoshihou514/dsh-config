@@ -6,7 +6,8 @@
  */
 
 import type { Context } from "@deepseek-ai/cordis";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { Button, IconTerminalOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import { createPortal } from "react-dom";
 import { sessionBusy } from "../../terminal/protocol.ts";
 import { createTerminalSession, useTerminals } from "./store.ts";
@@ -123,19 +124,34 @@ export function TerminalFrame({ children }: { hero: boolean; children?: ReactNod
 
 const FLIP_KEY = "dsh-config.agy-view";
 type AgyView = "chat" | "terminal";
-const readView = (): AgyView => (globalThis.localStorage?.getItem(FLIP_KEY) === "terminal" ? "terminal" : "chat");
+
+/** agy-tui 会话显示对话还是终端（所有 agy 会话共用一个选择，记在本机）。 */
+const agyView = (() => {
+  let value: AgyView = globalThis.localStorage?.getItem(FLIP_KEY) === "terminal" ? "terminal" : "chat";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(next: AgyView) {
+      value = next;
+      globalThis.localStorage?.setItem(FLIP_KEY, next);
+      for (const notify of listeners) notify();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+})();
+const useAgyView = (): AgyView => useSyncExternalStore(agyView.subscribe, agyView.get);
 
 /**
- * agy-tui 会话：DSH 对话与 agy 终端一次只显示一个，右上角按钮翻转切换（选择记在本机）。
- * 两边都一直挂着（隐藏的一边只是看不见），终端连接与对话状态不会因切换而断开。
+ * agy-tui 会话：DSH 对话与 agy 终端一次只显示一个，由会话标题栏右侧的按钮切换。
+ * 两边都一直挂着（隐藏的一面只是看不见），终端连接与对话状态不会因切换而断开。
  */
 function AgyFlip({ sessionId, children }: { sessionId: string; children?: ReactNode }) {
-  const [view, setView] = useState<AgyView>(readView);
-  const flip = () => {
-    const next: AgyView = view === "chat" ? "terminal" : "chat";
-    setView(next);
-    globalThis.localStorage?.setItem(FLIP_KEY, next);
-  };
+  const view = useAgyView();
   return (
     <div className={`dsct-agy-flip show-${view}`}>
       <PluginStyle name="terminal" css={TERMINAL_CSS} />
@@ -145,11 +161,27 @@ function AgyFlip({ sessionId, children }: { sessionId: string; children?: ReactN
       <div className="dsct-agy-face dsct-agy-term" aria-hidden={view !== "terminal"}>
         <TerminalWorkspace key={sessionId} sessionId={sessionId} />
       </div>
-      <button type="button" className="dsct-agy-toggle" onClick={flip} title={view === "chat" ? "看 agy 的终端" : "回到对话"}>
-        <TerminalGlyph size={13} />
-        <span>{view === "chat" ? "agy 终端" : "对话"}</span>
-      </button>
     </div>
+  );
+}
+
+/** 会话标题栏右侧的切换按钮（原生按钮与提示，跟随明暗主题）；只在 agy-tui 会话里出现。 */
+export function AgyViewToggle({ sessionId }: { sessionId: string }) {
+  const isAgy = useTerminals((s) => s.byId.get(sessionId)?.agy === true);
+  const view = useAgyView();
+  if (!isAgy) return null;
+  const terminal = view === "terminal";
+  const label = terminal ? "回到对话" : "查看 agy 终端";
+  return (
+    <Tooltip label={label} side="bottom" delayMs={500}>
+      <Button
+        size="sm"
+        aria-label={label}
+        aria-pressed={terminal}
+        icon={<IconTerminalOutlineRegular />}
+        onClick={() => agyView.set(terminal ? "chat" : "terminal")}
+      />
+    </Tooltip>
   );
 }
 
@@ -246,6 +278,9 @@ export function registerTerminal(ctx: Context): void {
   );
   slots.inject("sidebar.session.action", () =>
     slots.register({ name: "sidebar.session.action", id: "dsh-config-terminal" }, NewTerminalAction),
+  );
+  slots.inject("conversation.session.header.utilities", () =>
+    slots.register({ name: "conversation.session.header.utilities", id: "dsh-config-agy-view", order: -20 } as never, AgyViewToggle as never),
   );
   slots.inject("sidebar.session.row.leading", () =>
     slots.register({ name: "sidebar.session.row.leading", id: "dsh-config-terminal" }, TerminalRowMark),

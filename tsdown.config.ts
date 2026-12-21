@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { defineConfig } from "tsdown";
 import { tc39Decorators } from "./scripts/tc39-decorators.ts";
 
-const clientExternals = ["react", "react/jsx-runtime", "react-dom"];
+const clientExternals = ["react", "react/jsx-runtime", "react-dom", "@deepseek-ai/dsh-client-ui-primitives/client"];
 
 /** `virtual:xterm-css`：xterm 自带样式的文本（终端视图注入页面；tsdown 不处理 .css 导入）。 */
 const xtermCss = {
