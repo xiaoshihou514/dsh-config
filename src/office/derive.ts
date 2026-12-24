@@ -325,8 +325,22 @@ const DIGEST_EVENTS = new Set([
   "todo/write",
 ]);
 
-/** 折叠一条事件（纯函数；与摘要无关的事件返回同一引用）。 */
+/**
+ * 去掉值为 undefined 的字段。DSH 存投影缓存时要求状态是无损的 JSON，任何一个投影里有 undefined，
+ * 整个会话的缓存（含标题、是否空白）都会被拒绝写入，侧边栏就会把会话当成空白而隐藏。
+ */
+function withoutUndefined<T extends object>(value: T): T {
+  if (!Object.values(value).includes(undefined)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+}
+
+/** 折叠一条事件（纯函数；与摘要无关的事件返回同一引用）。结果总是纯 JSON，不含 undefined。 */
 export function foldDigest(state: DigestState, event: LooseEvent): DigestState {
+  const next = foldEvent(state, event);
+  return next === state ? state : withoutUndefined(next);
+}
+
+function foldEvent(state: DigestState, event: LooseEvent): DigestState {
   // 第一条事件（不论类型）记作首次出现的时刻，与一次性推导一致
   if (!DIGEST_EVENTS.has(event.type)) return state.firstAt === undefined ? { ...state, firstAt: event.time } : state;
   const data = dict(event.data);
@@ -345,7 +359,7 @@ export function foldDigest(state: DigestState, event: LooseEvent): DigestState {
       const p = str(data.provider);
       const m = str(data.model);
       if (p === undefined || m === undefined) return base;
-      return { ...base, selected: { provider: p, model: m, effort: str(data.reasoningEffort) } };
+      return { ...base, selected: withoutUndefined({ provider: p, model: m, effort: str(data.reasoningEffort) }) };
     }
     case "request/header": {
       const config = dict(dict(data.header).config);

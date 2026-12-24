@@ -54,6 +54,7 @@ import type { OfficeMember, OfficeSnapshot } from "./office/types.ts";
 import { NS } from "./remote/contribution.ts";
 import { ownerOnly } from "./remote/owner.ts";
 import { registerScript } from "./remote/script-route.ts";
+import { repairStaleBlankCache, type CacheRepairServices } from "./office/cache-repair.ts";
 
 export const name = "dsh-config-agent-office";
 export const inject = ["sessions", "sessionPersistence", "connection"];
@@ -258,6 +259,20 @@ export function apply(ctx: Context): void {
   const persistence = (ctx as unknown as { sessionPersistence: PersistenceLike })
     .sessionPersistence;
   const cache = new Map<string, CachedDigest>();
+  // 被旧版摘要投影拖累、停在「空白」的会话列表缓存：重算一遍，让会话回到侧边栏
+  // （这几个服务在 DSH 启动时可能晚于本插件就绪，用 inject 等齐）
+  const repairListCache = (): void => {
+    ctx.inject(["sessions", "sessionQuery", "sessionData", "sessionProjectionCache"] as never, (scoped: Context) => {
+      const controller = new AbortController();
+      scoped.effect(() => () => controller.abort(), "dsh-config: list cache repair");
+      void repairStaleBlankCache(scoped as unknown as CacheRepairServices, controller.signal, (m) => logger.warn(m)).then(
+        (ids) => {
+          if (ids.length > 0) logger.info("已修复 %d 个被误当成空白的会话：%s", ids.length, ids.join("、"));
+        },
+        (error: unknown) => logger.warn("检查会话列表缓存失败：%s", String(error)),
+      );
+    });
+  };
   // 办公室摘要的会话投影（DSH 的核心服务；万一没有就退回每次重扫事件）
   let digestProjection: { stateOf(session: unknown): DigestState | undefined } | undefined;
   const projections = (ctx as unknown as { get(name: string): unknown }).get("sessionProjections") as
@@ -280,6 +295,7 @@ export function apply(ctx: Context): void {
           digestProjection = undefined;
           void handle.dispose();
         }, "dsh-config: office digest projection");
+        repairListCache();
       })
       .catch((error: unknown) => logger.warn("注册办公室摘要投影失败：%s", String(error)));
   }
