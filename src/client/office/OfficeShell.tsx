@@ -8,7 +8,7 @@
  */
 
 import { PluginStyle } from "../PluginStyle.tsx";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { UsageDialog } from "../UsageTrigger.tsx";
 import { ROLE_COLOR, ROLE_LABEL, TIER_LABEL, VENDOR_LABEL } from "../../office/classify.ts";
@@ -23,7 +23,7 @@ import { bossSnapshot, roomOf, useLeadFacts, useLeadPick, workingProjects, type 
 import { teamSuffixes, unitSet, useBusyUnits, useProjectActivity, type Crew, type ProjectActivity } from "./projects.ts";
 import { Seal, Squad, SquadVendors, Tally } from "./squad.tsx";
 import { PERSONA_AVATARS } from "./avatars.generated.ts";
-import { BOSS_LABEL } from "../../office/boss.ts";
+import { BOSS_LABEL, stoppedByUser, turnReasonLabel } from "../../office/boss.ts";
 
 type Selector<T> = (selector: (state: any) => T) => T;
 
@@ -71,19 +71,19 @@ export const settingsHost: { current: { open(): void } | undefined } = { current
 
 /** `ctx.slots` 里用到的部分。 */
 interface SlotsLike {
-  entries(key: string): readonly { readonly options?: unknown }[];
+  entries(key: string): readonly { readonly store?: unknown }[];
 }
 
 /**
  * 与原生侧边栏设置按钮完全一致的打开方式：原生设置外壳把自己的状态仓库挂在 `sidebar.settings`
- * 槽位的注册选项上（`store.create()` 返回侧边栏用的同一个实例），侧边栏设置按钮、账户菜单里的「设置」、
+ * 槽位的注册项上（`entry.store.create()` 返回侧边栏用的同一个实例），侧边栏设置按钮、账户菜单里的「设置」、
  * `settings.open` 快捷键都是调它的 `actions.open()`。这里在点击时现查，外壳重载后也能找到新实例。
  */
 export function nativeSettingsOpener(slots: SlotsLike): { open(): void } {
   return {
     open() {
       for (const entry of slots.entries("sidebar.settings")) {
-        const store = (entry.options as { store?: { create?: () => { actions?: { open?: () => void } } } } | undefined)?.store;
+        const store = entry.store as { create?: () => { actions?: { open?: () => void } } } | undefined;
         const open = store?.create?.().actions?.open;
         if (typeof open === "function") {
           open();
@@ -113,8 +113,8 @@ function openNativeSettings(): void {
 
 /** 办公室里开着的弹窗数（用量）：开着时 Esc 交给弹窗，不收起对话。 */
 let dialogsOpen = 0;
-/** 原生弹窗（设置等）开着：它们自己处理 Esc。 */
-const nativeModalOpen = () => document.querySelector("[data-shortcut-modal]") !== null;
+/** 原生弹窗（设置等）开着：它们自己处理 Esc。窄窗口的侧边栏抽屉收起时也带这个标记，但处在 inert 里，不算。 */
+const nativeModalOpen = () => [...document.querySelectorAll("[data-shortcut-modal]")].some((el) => el.closest("[inert]") === null);
 
 const POLL_MS = 1500;
 
@@ -382,9 +382,11 @@ function useLive(
   useSessionStatus: Selector<unknown> | undefined,
 ): Record<string, boolean> {
   const key = ids.join(",");
-  const summary = (useSessions?.((state) =>
-    ids.map((id) => (state?.byId?.[id]?.running === true ? "1" : state?.byId?.[id] ? "0" : "-")).join(""),
-  ) ?? "") as string;
+  const summary = (useSessions?.((state) => {
+    // 只有列在 ids 里的才有宿主给的在跑状态；其余（子代理目录补出来的行）的 running 只是占位，不能当「没在跑」
+    const listed = new Set<string>(state?.ids ?? []);
+    return ids.map((id) => (state?.byId?.[id]?.running === true ? "1" : listed.has(id) && state?.byId?.[id] ? "0" : "-")).join("");
+  }) ?? "") as string;
   const status = (useSessionStatus?.((state) =>
     ids
       .map((id) => {
@@ -419,6 +421,19 @@ let sidebarWide = true;
 
 /** 原生布局操作（由入口注入 ctx.layout）。 */
 export const layoutHost: { toggleSidebar?: (() => void) | undefined } = {};
+
+/** 窄窗口：原生侧边栏变成抽屉（DSH 的断点 768），展开时整个对话区不可操作，所以不能再借它的位置放成员栏。 */
+const NARROW_QUERY = "(max-width: 767.98px)";
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      const query = window.matchMedia(NARROW_QUERY);
+      query.addEventListener("change", listener);
+      return () => query.removeEventListener("change", listener);
+    },
+    () => window.matchMedia(NARROW_QUERY).matches,
+  );
+}
 
 /**
  * 对话展开时成员栏要盖住原生侧边栏、让出右边整块给对话（终端会话也在这里，宽度要对）。
@@ -468,7 +483,7 @@ function useSideWidth(active: boolean): number {
 
 /** 对话展开时成员栏的右沿；没展开时为 undefined。 */
 export function officeOverlayRight(): number | undefined {
-  return overlayElement?.classList.contains("chat") === true ? overlayElement.getBoundingClientRect().right : undefined;
+  return overlayElement?.classList.contains("chat") === true && !overlayElement.classList.contains("mini") ? overlayElement.getBoundingClientRect().right : undefined;
 }
 
 export function OfficeOverlay(props: {
@@ -478,7 +493,8 @@ export function OfficeOverlay(props: {
   useWorkspaces?: Selector<unknown>;
 }) {
   const { on, chatOpen } = useOffice();
-  useSidebarForChat(on && chatOpen);
+  const narrow = useNarrow();
+  useSidebarForChat(on && chatOpen && !narrow);
   const sideWidth = useSideWidth(on && chatOpen);
   // Esc：对话展开时回到 3D 办公室（别的组件已处理的 Esc 不抢）。
   useEffect(() => {
@@ -497,8 +513,8 @@ export function OfficeOverlay(props: {
       ref={(el) => {
         overlayElement = el;
       }}
-      className={`dso-root${chatOpen ? " chat" : ""}`}
-      style={chatOpen ? { width: sideWidth } : { right: 0 }}
+      className={`dso-root${chatOpen ? " chat" : ""}${chatOpen && narrow ? " mini" : ""}`}
+      style={chatOpen ? (narrow ? {} : { width: sideWidth }) : { right: 0 }}
     >
       <Office {...props} />
     </div>
@@ -784,6 +800,14 @@ function Office({
     officeHost.current?.openSession(id, id);
   };
 
+  /** 新团队：展开对话，好看到预填在输入框里的提示词（补充后再发）。 */
+  const onTeamCreated = (id: string) => {
+    pickTeam(id);
+    reloadTeams();
+    setOffice({ chatOpen: true });
+    officeHost.current?.showConversation();
+  };
+
   const [fullscreen, setFullscreen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   useEffect(() => {
@@ -846,10 +870,7 @@ function Office({
             view={view}
             onPick={pickTeam}
             onShared={goShared}
-            onCreated={(id) => {
-              pickTeam(id);
-              reloadTeams();
-            }}
+            onCreated={onTeamCreated}
           />
         </header>
       )}
@@ -869,10 +890,7 @@ function Office({
           view={view}
           onPick={pickTeam}
           onShared={goShared}
-          onCreated={(id) => {
-            pickTeam(id);
-            reloadTeams();
-          }}
+          onCreated={onTeamCreated}
         />
         {bossView ? (
           <span className="dso-tallies hud">
@@ -1151,6 +1169,7 @@ interface Attention {
   /** 组长这一轮结束的时间（看过 / 关掉提醒时记下它）。 */
   readonly at: number;
   readonly reason?: string | undefined;
+  readonly detail?: string | undefined;
 }
 
 const ACK_KEY = "dsh-config:office-ack";
@@ -1198,8 +1217,8 @@ function useAttention(snapshot: OfficeSnapshot | null, leadId: string | null, ru
   );
   const acked = leadId === null ? 0 : (readAcks()[leadId] ?? 0);
   const candidate: Attention | null =
-    leadId !== null && lead !== undefined && turn !== undefined && running === 0 && turn.at > lastInstruction && turn.at > acked
-      ? { leadId, kind: turn.ok ? "report" : "error", at: turn.at, reason: turn.reason }
+    leadId !== null && lead !== undefined && turn !== undefined && !stoppedByUser(turn) && running === 0 && turn.at > lastInstruction && turn.at > acked
+      ? { leadId, kind: turn.ok ? "report" : "error", at: turn.at, reason: turn.reason, detail: turn.detail }
       : null;
   const key = candidate === null ? "" : `${candidate.leadId}:${candidate.kind}:${candidate.at}`;
   const [stable, setStable] = useState<Attention | null>(null);
@@ -1243,7 +1262,7 @@ function AttentionBanner({
         <b>{error ? "组长这一轮出错停下了" : "组长汇报完毕，在等你回复"}</b>
         <small>
           {agoShort(attention.at)}
-          {error && attention.reason ? ` · ${attention.reason}` : ""}
+          {error ? ` · ${attention.detail ?? turnReasonLabel(attention.reason)}` : ""}
           {!error ? " · 团队成员都已停下" : ""}
         </small>
       </span>

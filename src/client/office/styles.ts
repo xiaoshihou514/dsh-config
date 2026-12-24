@@ -28,6 +28,12 @@ export const CSS = String.raw`
   box-shadow: 4px 0 18px rgba(0,0,0,.12);
 }
 .dso-root.chat { box-shadow: 2px 0 12px rgba(0,0,0,.08); border-right: 1px solid var(--dsw-alias-border-l2); }
+/* 窄窗口：对话占满，只在右上角留一个「回到办公室」 */
+.dso-root.chat.mini { inset: 92px 12px auto auto; width: auto; height: auto; border: 0; border-radius: 8px; overflow: hidden; }
+.dso-root.mini .dso-office { height: auto; min-height: 0; }
+.dso-root.mini .dso-office > :not(.dso-chathead) { display: none; }
+.dso-root.mini .dso-chathead { padding: 0; border: 0; }
+.dso-root.mini .dso-chathead > :not(.dso-backoffice) { display: none; }
 .dso-office.chat .dso-hud, .dso-office.chat .dso-stage { display: none; }
 .dso-office.chat .dso-side { width: 100%; border-right: 0; }
 .dso-chathead {

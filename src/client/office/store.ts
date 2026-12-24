@@ -58,11 +58,21 @@ export function useOffice(): OfficeState {
   );
 }
 
+export interface CurrentSession {
+  readonly sessionId?: string;
+  readonly parentSessionId?: string;
+}
+
+/** 入口注入：从会话服务读本页主视图正开着的会话。 */
+export const currentSessionHost: { read: (() => CurrentSession | undefined) | undefined } = { read: undefined };
+
 /**
- * 原生界面当前选中的会话（工作区把选择持久化在 `dsh.sessions.current`）。
- * 子会话返回其父会话（组长）作为团队候选，同时返回自身。
+ * 原生界面当前选中的会话。子会话返回其父会话（组长）作为团队候选，同时返回自身。
+ * 以本页主视图为准；会话服务没就绪时退回工作区持久化的选择（`dsh.sessions.current`，开了几个标签页时是最后那个页面的）。
  */
-export function currentSession(): { sessionId?: string; parentSessionId?: string } {
+export function currentSession(): CurrentSession {
+  const live = currentSessionHost.read?.();
+  if (live !== undefined) return live;
   try {
     const raw = localStorage.getItem("dsh.sessions.current");
     if (raw === null) return {};

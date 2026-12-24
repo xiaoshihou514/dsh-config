@@ -48,8 +48,9 @@ const FAST_PATTERNS: readonly RegExp[] = [
   /(^|[-/])air($|[-.])/,
   /spark/,
   /lightning/,
-  // Gemini 4 用元素名：Hydrogen 主打速度与成本（相当于以前的 Flash）；Carbon、Neon、Argon 算旗舰
+  // Gemini 4 用元素名：Hydrogen、Helium 主打速度与成本（相当于以前的 Flash）；Carbon、Neon、Argon 算旗舰
   /hydrogen/,
+  /helium/,
   /instant/,
   /small/,
 ];

@@ -36,7 +36,7 @@ Remote 服务 `dshOffice`（只给本机所有者，架构见 [remote.md](remote
 
 - 归档（侧边栏里「删除」会话即归档，日志仍在磁盘上）的会话不出现在任何可视化里：覆盖层从原生 `useWorkspaces` 快照取 `archivedSessionIds`，共享办公室入选把它们并进排除集合，老板办公室候选、项目面板、「正在干活」只用没归档的团队（组长归档了，团队就不再显示）。
 
-- 可视化的单位只有三种：组长、组员（在组长 `team/member` 名册里，`teams()` 返回 `memberIds`）、单智能体（顶层独立会话）。组员技术上也是派生的子会话，但不算子代理。
+- 可视化的单位只有三种：组长、组员（组长的名册成员，见下文「名册」；`teams()` 返回 `memberIds`）、单智能体（顶层独立会话）。组员技术上也是派生的子会话，但不算子代理。
 - 子代理 = 不在名册里的 subagent 会话（组长、组员、单智能体用工具临时派的，任意层级）。子代理不单独出现：不占编队格子、不入座、不去老板办公室汇报。
 - 宿主兜底（`agent-office.ts` 的 `delegatingUnits`）：浏览器会话列表不一定收录子代理（如它的父会话没在侧边栏展开），所以宿主遍历内存里的会话（`sessions.list()`，正在跑的子代理一定在内存里），对有未结束步骤的子代理沿派出链找到第一个单位，给它标 `delegating`（`snapshot` 与 `solo` 的成员、`leads` 的 `delegatingIds`，并计入 `membersRunning`），etag 一起变。浏览器把这些标记并进在跑判定与项目忙闲（`projectActivity` 的 `extraBusy`）——否则浏览器自己的会话状态只看到父会话停了，会把它显示成休息。
 - 子代理在跑 = 派它的单位在跑（`projects.ts` 的 `unitOf` 沿子代理链往上找最近的单位，`busyUnits`）。办公室把它并进在跑判定（`useBusyUnits` 合进 `live`）：场景动作、老板办公室判定（组长 / 单智能体的子代理还在跑就不算这一轮结束）、项目忙闲都按这个口径。
@@ -88,7 +88,7 @@ Remote 服务 `dshOffice`（只给本机所有者，架构见 [remote.md](remote
 
 ## 数据来源
 
-- 名册：Lead 会话的 `team/member`；任务：`team/task`，没有则用 Lead 的 `todo/write`。
+- 名册：组长会话开着团队模式（`team/mode`，或用过任务板）时，`subagent/catalog` 里具名的直接子代理；另加旧版（0.2.1-rc.2 以前）的 `team/member`。没开团队模式的具名子代理只是普通子代理。「组建团队」会替你打开团队模式。任务：`team/task`，没有则用 Lead 的 `todo/write`。
 - 交流：接收方日志里的 `agent-message`（成员消息）、`subagent-settled`（完工汇报）、子会话首条用户消息（招募）、Lead 的用户消息（你的指令）。
 - 活动：`tool/call` / `tool/result` / `assistant/message`。
 - 摘要（`agent-office.ts` 的 `digestOf`）：
@@ -137,3 +137,13 @@ Remote 服务 `dshOffice`（只给本机所有者，架构见 [remote.md](remote
 - 信件飞行时每帧追踪收件人当前位置，人走开了也能送到。
 - 信件只演实时发出的消息（`shouldFly`）：消息发出 15 秒内、场景在播（没暂停、页面在前台、在办公室视图）、在飞的不满 3 封才飞；暂停 / 后台期间到的、轮询隔了一阵才拿到的旧消息只记为已见，不补放；场景暂停时丢掉还没飞完的信封；首次打开不回放旧消息。
 - 手动换模型（`src/office/member-model.ts`）：原生模型选择器对子智能体会话整体禁用，宿主的 `selectModel` 也拒绝子智能体拥有的会话（还会把选择存成默认模型）。成员详情的「模型」区块用 `models(null, null)` 读全部供应商的模型（可搜索，按供应商分组），选中后 `setModel({ member, provider, model, reasoningEffort })` 直接对成员的 Agent 记一条 `model/selection`（不改默认模型，先用 `llm.resolveCallConfig` 预检）；「推理」下拉列该模型的推理强度（`models(provider, model)`），「默认」即不带强度。记录的选择优先于创建时的 `agentOptions`，下一步起生效（正在进行的这一步不变），续跑沿用。成员没加载时（dsh 重启后组长还没恢复它）不再要求先恢复：`appendStoredSelection` 以写模式打开它的持久化日志，在最后一条之后追加同一条 `model/selection` 并落盘关闭；恢复时原生按事件折叠模型选择，会用上它。写模式独占写入权，会话正被恢复（`SessionAlreadyOwnedError`）时报 `dshOffice/busy`「稍后再试」，找不到会话报 `dshOffice/not-found`；日志变了存储版本也变，办公室快照随即显示新模型。快照里成员的模型在新选择被请求用上之前优先显示新选择，另带 `reasoningEffort`。
+
+## 升级 DSH 时要核对的接口
+
+办公室靠这些不受类型检查保护的约定，DSH 升级后逐项看（`tests/office-compat.test.ts` 的样本取自 0.3.0 真实日志）：
+
+- 会话事件：`subagent/catalog`、`team/mode`、`team/task`、`turn/end` 的原因（`aborted` 是你按停的，不算出错）、`user/message` 的来源（`agent-message`、`subagent-settled`）与英文套话、工具名与参数名（`describeTool`）。
+- 投影状态必须是无损 JSON（不能有 `undefined`），否则整个会话的缓存写不进去；状态含义变了要加 `stateVersion`。
+- 浏览器会话列表：行里的父会话是 `parentId`；只有列在 `ids` 里的行 `running` 才可信；主视图会话看 `retainedBy.mainView`。
+- 原生设置：`sidebar.settings` 槽位注册项的 `entry.store.create().actions.open()`。
+- 窄窗口（小于 768）：原生侧边栏是抽屉，收起时也带 `data-shortcut-modal`（处在 `inert` 里），展开时对话区整个不可操作，所以办公室的对话模式只留一个「回到办公室」按钮。

@@ -18,6 +18,7 @@ import { InjectOnceCard } from "./InjectOnceCard.tsx";
 import { TurnNotify } from "./TurnNotify.tsx";
 import { OfficeOverlay, OfficeToggle, TEAM_PROMPT, layoutHost, officeHost, settingsHost, nativeSettingsOpener } from "./office/OfficeShell.tsx";
 import { ComposerAvatar, HeroAvatar, avatarHost } from "./office/SessionAvatar.tsx";
+import { currentSessionHost } from "./office/store.ts";
 import { registerTerminal } from "./terminal/index.tsx";
 import { AutoContinueDock } from "./AutoContinueDock.tsx";
 import { mountRemote } from "./remote.ts";
@@ -96,6 +97,18 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       "dsh-config: office layout ref",
     );
   });
+  // 团队模式开关（快速组建团队时替你打开）；返回失败原因，成功为 undefined。
+  const teamMode: { current: ((sessionId: string) => Promise<string | undefined>) | undefined } = { current: undefined };
+  ctx.inject(["remote", "remote.agentTeams"] as never, (scoped: Context) => {
+    const { agentTeams } = (scoped as unknown as {
+      remote: { agentTeams: { setEnabled(sessionId: string, enabled: boolean): Promise<{ ok: true } | { ok: false; error: { message: string } }> } };
+    }).remote;
+    teamMode.current = async (sessionId) => {
+      const result = await agentTeams.setEnabled(sessionId, true);
+      return result.ok ? undefined : result.error.message;
+    };
+    scoped.effect(() => () => { teamMode.current = undefined; }, "dsh-config: team mode");
+  });
   // 宿主能力：打开会话（右侧原生对话）、显示对话面板、快速组建团队。
   ctx.inject(["uiWorkspace", "workspaces", "sessions", "conversation"], (scoped) => {
     const services = scoped as unknown as {
@@ -114,6 +127,11 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       };
       sessions: {
         binding(sessionId: string): unknown;
+        list: {
+          getSnapshot(): {
+            byId: Readonly<Record<string, { parentId?: string; origin?: string; retainedBy?: { mainView?: number } } | undefined>>;
+          };
+        };
       };
       conversation: {
         input: {
@@ -125,6 +143,13 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       };
     };
     const ui = services.uiWorkspace;
+    currentSessionHost.read = () => {
+      for (const [sessionId, row] of Object.entries(services.sessions.list.getSnapshot().byId)) {
+        if ((row?.retainedBy?.mainView ?? 0) === 0) continue;
+        return { sessionId, ...(row?.origin === "subagent" && row.parentId !== undefined ? { parentSessionId: row.parentId } : {}) };
+      }
+      return undefined;
+    };
     officeHost.current = {
       openSession(leadId, sessionId) {
         if (sessionId === leadId) ui.openSession(leadId);
@@ -162,12 +187,18 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
           if (result === "blocked") throw new Error("输入框正忙，无法预填提示词");
         });
         if (sessionId === undefined) throw new Error("未能打开会话");
+        // 新版 DSH 靠团队模式区分组员与普通子代理（任务板也要它）：替你打开
+        const failure = await teamMode.current?.(sessionId).catch((error: unknown) => String(error));
+        if (teamMode.current === undefined || failure !== undefined) {
+          throw new Error(`会话已建好，但没能打开团队模式（${failure ?? "团队服务不可用"}）：请在输入框的模型菜单里手动打开`);
+        }
         return sessionId;
       },
     };
     scoped.effect(
       () => () => {
         officeHost.current = undefined;
+        currentSessionHost.read = undefined;
       },
       "dsh-config: office host",
     );

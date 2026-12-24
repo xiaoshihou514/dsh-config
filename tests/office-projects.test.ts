@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { busyUnits, projectActivity, teamSuffixes, unitOf } from "../src/client/office/projects.ts";
 
-const sub = (parent: string, extra: object = {}) => ({ parentSessionId: parent, origin: "subagent", ...extra });
+const sub = (parent: string, extra: object = {}) => ({ parentId: parent, origin: "subagent", ...extra });
 
 describe("项目忙闲：单位只有组长、组员、单智能体，子代理只让派它的单位亮", () => {
   const state = {

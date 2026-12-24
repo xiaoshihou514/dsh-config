@@ -15,7 +15,7 @@ describe("共享办公室入选", () => {
       recent: { updatedAt: NOW - 2 * HOUR },
       stale: { updatedAt: NOW - SOLO_WINDOW_MS - HOUR },
       blank: { blank: true, updatedAt: NOW },
-      child: { parentSessionId: "lead", origin: "subagent", updatedAt: NOW },
+      child: { parentId: "lead", origin: "subagent", updatedAt: NOW },
       lead: { updatedAt: NOW },
     });
     expect(pickSolo(state, new Set(["lead"]), NOW).ids).toEqual(["run", "recent"]);
@@ -24,17 +24,17 @@ describe("共享办公室入选", () => {
   it("组长以团队列表为准；派过子代理的单智能体照样入选，子代理与组员不入选，普通分叉入选", () => {
     const state = list({
       lead: { updatedAt: NOW },
-      member: { parentSessionId: "lead", origin: "subagent", updatedAt: NOW },
+      member: { parentId: "lead", origin: "subagent", updatedAt: NOW },
       solo: { updatedAt: NOW - HOUR },
-      soloKid: { parentSessionId: "solo", origin: "subagent", running: true, updatedAt: NOW },
-      fork: { parentSessionId: "solo", updatedAt: NOW - 2 * HOUR },
+      soloKid: { parentId: "solo", origin: "subagent", running: true, updatedAt: NOW },
+      fork: { parentId: "solo", updatedAt: NOW - 2 * HOUR },
     });
     expect(pickSolo(state, new Set(["lead"]), NOW).ids).toEqual(["solo", "fork"]);
   });
 
   it("父会话不在列表里（已归档等）的子代理也不入选", () => {
     const state = list({
-      orphan: { parentSessionId: "gone", origin: "subagent", running: true, updatedAt: NOW },
+      orphan: { parentId: "gone", origin: "subagent", running: true, updatedAt: NOW },
       solo: { updatedAt: NOW - HOUR },
     });
     expect(pickSolo(state, new Set(), NOW).ids).toEqual(["solo"]);

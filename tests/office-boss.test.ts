@@ -30,12 +30,12 @@ describe("老板办公室：挑组长", () => {
       byId: {
         fresh: { updatedAt: NOW - HOUR },
         old: { updatedAt: NOW - 30 * HOUR },
-        oldKid: { parentSessionId: "old", origin: "subagent", updatedAt: NOW - 30 * HOUR },
-        oldGrandKid: { parentSessionId: "oldKid", origin: "subagent", running: true, updatedAt: NOW - 30 * HOUR },
+        oldKid: { parentId: "old", origin: "subagent", updatedAt: NOW - 30 * HOUR },
+        oldGrandKid: { parentId: "oldKid", origin: "subagent", running: true, updatedAt: NOW - 30 * HOUR },
         stale: { updatedAt: NOW - 40 * HOUR },
-        staleKid: { parentSessionId: "stale", origin: "subagent", updatedAt: NOW - 40 * HOUR },
+        staleKid: { parentId: "stale", origin: "subagent", updatedAt: NOW - 40 * HOUR },
         soloWithKid: { updatedAt: NOW },
-        soloKid: { parentSessionId: "soloWithKid", origin: "subagent", updatedAt: NOW },
+        soloKid: { parentId: "soloWithKid", origin: "subagent", updatedAt: NOW },
       },
     };
     // old：组长 30 小时没动，但组员派的子代理正在跑 → 算活跃排最前；派过子代理的单智能体不是组长

@@ -53,7 +53,7 @@ export function unitOf(byId: Readonly<Record<string, SessionRowLike | undefined>
   for (let depth = 0; depth < 32; depth += 1) {
     if (units.has(current)) return current;
     const row = byId[current];
-    const parent = row?.parentSessionId;
+    const parent = row?.parentId;
     if (row?.origin !== "subagent" || parent === undefined || byId[parent] === undefined) return current;
     current = parent;
   }

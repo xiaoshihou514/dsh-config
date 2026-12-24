@@ -6,6 +6,7 @@
  * 各成员的摘要拼成 {@link OfficeSnapshot}。
  */
 
+import { turnReasonLabel } from "./boss.ts";
 import { roleKindOf, tierOf, vendorOf } from "./classify.ts";
 import {
   USER_ID,
@@ -88,19 +89,48 @@ function basename(path: string): string {
   return parts.length === 0 ? path : parts[parts.length - 1]!;
 }
 
+/** apply_patch 的补丁里第一个被改的文件。 */
+function patchedFile(input: unknown): string | undefined {
+  return typeof input === "string" ? /^\*\*\* (?:Update|Add|Delete) File: (.+)$/m.exec(input)?.[1]?.trim() : undefined;
+}
+
+/** 智能体之间的消息去掉 DSH 自带的英文套话，只留正文。 */
+function relayedBody(text: string): string {
+  return text
+    .replace(/^(?:Team message from [^:\n]+|(?:Agent|Session) \S+ sent a message):\s*/, "")
+    .replace(/\n+Your final answer is delivered [^\n]*(?:\n[^\n]*)?$/, "");
+}
+
+/** 子代理收工通知的首句 → 结果（没写 stopReason 的旧记录按句子认）。 */
+function settledOutcome(stopReason: string | undefined, summary: string): string {
+  if (stopReason !== undefined) return stopReason;
+  if (/ failed /.test(summary)) return "error";
+  if (/ was stopped /.test(summary)) return "aborted";
+  if (/ ran out of room /.test(summary)) return "max-tokens";
+  if (/ declined /.test(summary)) return "refusal";
+  return "completed";
+}
+
 /** 工具名 → 大类 + 一句中文描述。 */
 export function describeTool(
   name: string,
   rawArgs: unknown,
 ): { category: ToolCategory; label: string } {
   const args = parseArgs(rawArgs);
-  const path = str(args.path) ?? str(args.file_path) ?? str(args.file);
+  const path = str(args.path) ?? str(args.file_path) ?? str(args.file) ?? patchedFile(args.input);
+  /** 收件的智能体（0.2.1-rc.2 起参数名是 agent，旧日志是 target / agent_id）。 */
+  const peer = () => {
+    const name = str(args.agent) ?? str(args.target) ?? str(args.agent_id);
+    // 旧版按会话 id 发：一长串 id 没有意义
+    return name === undefined || /^(?:session-)?[0-9a-f]{8}-[0-9a-f]{4}-/.test(name) ? "组员" : name === "lead" ? "组长" : name;
+  };
   switch (name) {
     case "bash":
     case "pwsh":
     case "shell":
     case "bash_output":
-    case "bash_input": {
+    case "bash_input":
+    case "run_code": {
       const description = str(args.description);
       const command = str(args.command) ?? "";
       return {
@@ -114,10 +144,21 @@ export function describeTool(
     case "ls":
     case "list_dir":
       return { category: "read", label: path ? `阅读 ${basename(path)}` : "阅读文件" };
+    case "read_image":
+      return { category: "read", label: path ? `看图 ${basename(path)}` : "看图" };
+    case "document_render":
+    case "document_convert":
+    case "document_recalculate":
+      return { category: "read", label: `处理文档 ${basename(str(args.input) ?? "")}`.trim() };
+    case "list_mcp_resources":
+    case "list_mcp_resource_templates":
+    case "read_mcp_resource":
+      return { category: "read", label: "查阅外部资料" };
     case "edit":
     case "multi_edit":
     case "write":
     case "write_file":
+    case "str_replace_editor":
     case "apply_patch":
       return {
         category: "edit",
@@ -134,18 +175,33 @@ export function describeTool(
     case "web_fetch":
     case "fetch":
       return { category: "web", label: `浏览 ${oneLine(str(args.url) ?? "网页", 50)}` };
-    case "web_search":
-      return { category: "web", label: `检索 ${oneLine(str(args.query) ?? "", 40)}`.trim() };
+    case "lsp":
+      return { category: "search", label: "查代码符号" };
+    case "session_search":
+    case "session_event_search":
+    case "session_event_read":
+    case "session_event_trace":
+    case "session_trace":
+    case "list_session":
+      return { category: "search", label: "查阅会话记录" };
+    case "web_search": {
+      const queries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string") : [];
+      return { category: "web", label: `检索 ${oneLine(str(args.query) ?? queries.join("、"), 40)}`.trim() };
+    }
     case "spawn_teammate":
       return { category: "team", label: `招募 ${str(args.name) ?? "组员"}` };
     case "send_message":
-      return { category: "team", label: `发消息给 ${str(args.target) ?? "组员"}` };
+      return { category: "team", label: `发消息给 ${peer()}` };
     case "wait_agent":
       return { category: "wait", label: "等待组员进展" };
     case "list_agents":
       return { category: "team", label: "查看成员状态" };
     case "interrupt_agent":
-      return { category: "team", label: `打断 ${str(args.target) ?? "组员"}` };
+      return { category: "team", label: `打断 ${peer()}` };
+    case "list_subagent_models":
+      return { category: "team", label: "查看可选模型" };
+    case "present":
+      return { category: "team", label: "交付文件" };
     case "team_task_create":
       return { category: "plan", label: `新建任务 ${oneLine(str(args.subject) ?? "", 30)}`.trim() };
     case "team_task_update":
@@ -166,14 +222,32 @@ export function describeTool(
       return { category: "team", label: "运行工作流" };
     case "subagent":
     case "subagent_fork":
-      return { category: "team", label: "派出临时助手" };
+      return { category: "team", label: `派活给 ${str(args.name) ?? oneLine(str(args.description) ?? "临时助手", 30)}` };
     case "skill":
       return { category: "read", label: `查阅技能 ${str(args.name) ?? ""}`.trim() };
     case "get_goal":
     case "create_goal":
     case "update_goal":
       return { category: "plan", label: "整理目标" };
+    case "exit_plan_mode":
+      return { category: "plan", label: "提交计划" };
+    case "schedule_create":
+    case "schedule_edit":
+    case "schedule_list":
+    case "schedule_view":
+      return { category: "plan", label: "安排定时任务" };
+    case "working_directory":
+      return { category: "shell", label: "切换目录" };
+    case "enter_worktree":
+    case "exit_worktree":
+      return { category: "shell", label: "切换工作树" };
+    case "plugin_manager":
+    case "plugin_market":
+    case "cordis_inspect":
+      return { category: "other", label: "管理插件" };
     default:
+      if (name.startsWith("terminal_") || name.startsWith("user_terminal_")) return { category: "shell", label: "操作终端" };
+      if (name.startsWith("stagehand_")) return { category: "web", label: "操作浏览器" };
       return { category: "other", label: name };
   }
 }
@@ -381,12 +455,20 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
     case "turn/end": {
       const reason = str(dict(data.reason).kind);
       const ok = reason === "completed" || reason === undefined;
+      const message = str(dict(dict(data.reason).error).message);
+      const detail = ok || message === undefined ? {} : { detail: clip(message, DETAIL_LENGTH) };
       return {
         ...base,
         stepOpen: false,
         openCalls: [],
-        lastTurn: { at: event.time, ok, ...(ok ? {} : { reason }) },
-        activity: withActivity(base, { at: event.time, kind: ok ? "turn" : "error", label: ok ? "本轮完成" : `本轮结束：${reason}` }),
+        lastTurn: { at: event.time, ok, ...(ok ? {} : { reason }), ...detail },
+        activity: withActivity(base, {
+          at: event.time,
+          // 你自己按停的不算出错
+          kind: ok || reason === "aborted" ? "turn" : "error",
+          label: ok ? "本轮完成" : `本轮结束：${turnReasonLabel(reason)}`,
+          ...detail,
+        }),
       };
     }
     case "step/start":
@@ -446,9 +528,7 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
       const text = textOf(data.content);
       if (kind === "agent-message") {
         const sender = str(source.senderSessionId) ?? "";
-        const body = text
-          .replace(/^(?:Team message from [^:\n]+|Agent \S+ sent a message):\s*/, "")
-          .replace(/\n?Your final answer is delivered automatically if your parent is still online\.[\s\S]*$/, "");
+        const body = relayedBody(text);
         // 新版 DSH 的招募指令也是智能体消息：组长发来的第一条就是
         if (sender === base.parentId && !base.spawnSeen) {
           return { ...base, spawnSeen: true, ...withReceived(base, interactionOf(event, sender, base.id, "spawn", body)) };
@@ -461,16 +541,22 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
       }
       if (kind === "subagent-settled") {
         const sender = str(source.senderSessionId) ?? "";
-        const body = text.replace(/^Background subagent \S+ finished[^\n]*\n?/, "").replace(/^Its closing message:\s*/, "");
-        // 收工前刚发过消息：通知里没有正文，汇报已作为那条消息记下
-        if (body.startsWith("It sent you a message just before finishing")) return base;
+        const [summary = ""] = text.split("\n", 1);
+        const outcome = settledOutcome(str(source.stopReason), summary);
+        const rest = text
+          .replace(/^Background subagent \S+ [^\n]*\n?/, "")
+          // 收工前刚发过消息：通知里没有正文，汇报已作为那条消息记下
+          .replace(/^(?:It sent you a message just before finishing|It left no closing message)[^\n]*\n?/, "")
+          .replace(/^Its closing message:\s*/, "")
+          .trim();
+        if (outcome === "completed" && rest === "") return base;
+        const body = outcome === "completed" ? rest : `没做完（${turnReasonLabel(outcome)}）${rest === "" ? "" : `\n${rest}`}`;
         return { ...base, ...withReceived(base, interactionOf(event, sender, base.id, "report", body)) };
       }
       if (kind === "user") {
-        // 子会话的首条用户消息是 Lead 的招募指令；Lead 收到的是你的指令。
-        if (base.parentId !== undefined) {
-          if (base.spawnSeen) return base;
-          return { ...base, spawnSeen: true, ...withReceived(base, interactionOf(event, base.parentId, base.id, "spawn", text)) };
+        // 旧版：子会话的首条用户消息是组长的招募指令。其余（含新版组员收到的）都是你亲自下的指令。
+        if (base.parentId !== undefined && !base.spawnSeen) {
+          return { ...base, spawnSeen: true, ...withReceived(base, interactionOf(event, base.parentId, base.id, "spawn", relayedBody(text))) };
         }
         return {
           ...base,

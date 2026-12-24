@@ -80,8 +80,10 @@ export interface OfficeMemberStats {
 export interface OfficeTurnEnd {
   readonly at: number;
   readonly ok: boolean;
-  /** 非正常结束的原因（如 error / cancelled）。 */
+  /** 非正常结束的原因（DSH 的 turn/end 原因：error、aborted、interrupted、max-tokens、blocked……）。 */
   readonly reason?: string | undefined;
+  /** 出错时的说明。 */
+  readonly detail?: string | undefined;
 }
 
 export interface OfficeMember {

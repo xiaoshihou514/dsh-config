@@ -91,8 +91,8 @@ const digestProjectionDefinition = {
     const digest = foldDigest(state.digest, event);
     return digest === state.digest ? state : { ...state, digest };
   },
-  // 2：名册改从 subagent/catalog + 团队模式得出，旧缓存要重算
-  stateVersion: 2,
+  // 状态含义变了就加一，旧缓存重算。2：名册改从 subagent/catalog + 团队模式得出；3：收工通知、回合结束原因、工具描述跟上 0.3.0
+  stateVersion: 3,
 };
 
 /** 老板办公室一次最多处理的组长数。 */
@@ -159,7 +159,7 @@ interface CachedDigest {
   readonly key: string;
   readonly digest: SessionDigest;
   readonly cwd?: string | undefined;
-  /** 会话文件头标明是派生的子代理（`origin: "subagent"`）。 */
+  /** 派生会话（文件头 `origin` 为 "subagent" 子代理或 "side" 旁支对话）：不单独成为单位。 */
   readonly subagent?: boolean | undefined;
 }
 
@@ -241,6 +241,9 @@ export class OfficeRemote extends TypertRemoteService {
     return this.backend.setModel(input);
   }
 }
+
+/** 派生会话：子代理与旁支对话。 */
+const isDerived = (origin: string | undefined): boolean => origin === "subagent" || origin === "side";
 
 /** 合法的会话 id（非空字符串，不超过 {@link ID_MAX}）。 */
 function isId(value: unknown): value is string {
@@ -335,7 +338,7 @@ export function apply(ctx: Context): void {
       // 已加载的会话：读会话投影增量折叠好的状态，不再每次重扫全部事件
       const state = digestProjection?.stateOf(live);
       const digest = state !== undefined ? finishDigest(state) : digestSession(id, live.ownEvents(), parentId);
-      const entry = { key, digest, cwd: live.header.cwd, subagent: live.header.origin === "subagent" };
+      const entry = { key, digest, cwd: live.header.cwd, subagent: isDerived(live.header.origin) };
       cache.set(id, entry);
       return { ...entry, loaded: true };
     }
@@ -356,7 +359,7 @@ export function apply(ctx: Context): void {
       const { events } = await handle.read();
       const own = events.slice(handle.inheritedEventCount);
       const digest = digestSession(id, own, parentId);
-      const entry = { key, digest, cwd: handle.header.cwd, subagent: handle.header.origin === "subagent" };
+      const entry = { key, digest, cwd: handle.header.cwd, subagent: isDerived(handle.header.origin) };
       cache.set(id, entry);
       return { ...entry, loaded: false };
     } catch (error) {
@@ -476,7 +479,8 @@ export function apply(ctx: Context): void {
         await Promise.all(
           [...parents].map(async (id) => {
             const result = await digestOf(id, undefined);
-            if (result === undefined || result.digest.team.length === 0) return;
+            // 子代理自己再派的人算它的子代理，不另成一队
+            if (result === undefined || result.subagent === true || result.digest.team.length === 0) return;
             const memberTimes = result.digest.team.map((m) => cache.get(m.id)?.digest.lastActiveAt ?? m.at);
             teams.push({
               leadId: id,

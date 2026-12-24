@@ -7,7 +7,7 @@ describe("办公室「设置」打开原生设置", () => {
     const instance = { actions: { open } };
     const slots = {
       entries: (key: string) =>
-        key === "sidebar.settings" ? [{ options: { id: "other" } }, { options: { store: { create: () => instance } } }] : [],
+        key === "sidebar.settings" ? [{ options: { id: "other" } }, { options: {}, store: { create: () => instance } }] : [],
     };
     nativeSettingsOpener(slots).open();
     expect(open).toHaveBeenCalledTimes(1);

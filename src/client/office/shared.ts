@@ -27,7 +27,8 @@ const POLL_MS = 3000;
 export interface SessionRowLike {
   readonly running?: boolean;
   readonly blank?: boolean;
-  readonly parentSessionId?: string;
+  /** 父会话（DSH 浏览器端会话列表的字段名；宿主接口里叫 parentSessionId）。 */
+  readonly parentId?: string;
   readonly origin?: string;
   readonly updatedAt?: number;
 }
@@ -37,14 +38,14 @@ export interface SessionListLike {
 }
 
 /**
- * 子代理链上的顶层会话：只沿 `origin === "subagent"` 往上走（普通分叉也可能带 parentSessionId，
+ * 子代理链上的顶层会话：只沿 `origin === "subagent"` 往上走（普通分叉也可能带 parentId，
  * 但它是独立会话）；父会话不在列表里时停在自己。
  */
 export function rootOf(byId: Readonly<Record<string, SessionRowLike | undefined>>, id: string): string {
   let current = id;
   for (let depth = 0; depth < 32; depth += 1) {
     const row = byId[current];
-    const parent = row?.parentSessionId;
+    const parent = row?.parentId;
     if (row?.origin !== "subagent" || parent === undefined || byId[parent] === undefined) return current;
     current = parent;
   }
@@ -63,10 +64,11 @@ export interface TerminalActivity {
   readonly at: number;
 }
 
-/** 终端快照 → 选人用的事实（纯函数）。 */
+/** 终端快照 → 选人用的事实（纯函数）。agy-tui 会话有完整的回合事件，按普通会话看，不算终端。 */
 export function terminalActivity(snapshot: TerminalSnapshot, now: number): Map<string, TerminalActivity> {
   const out = new Map<string, TerminalActivity>();
   for (const [id, info] of snapshot.byId) {
+    if (info.agy === true) continue;
     const at = Math.max(info.createdAt, ...info.panes.map((p) => p.lastOutputAt ?? 0));
     out.set(id, { busy: sessionBusy(info, now), at });
   }
@@ -93,8 +95,8 @@ export function pickSolo(
     const terminal = terminals.get(id);
     if (row === undefined || (row.blank === true && terminal === undefined)) continue;
     // 子代理（任意层级）不单独入选——父会话不在列表里（已归档、只保留了子会话）时链会断，
-    // 所以凡是 origin 为 subagent 的一律排除；组长（组建过团队）不入选
-    if (row.origin === "subagent" || rootOf(byId, id) !== id || leads.has(id)) continue;
+    // 所以凡是 origin 为 subagent 的一律排除；旁支对话（side）与组长（组建过团队）也不入选
+    if (row.origin === "subagent" || row.origin === "side" || rootOf(byId, id) !== id || leads.has(id)) continue;
     const running = row.running === true || terminal?.busy === true;
     const at = Math.max(ms(row.updatedAt), terminal?.at ?? 0);
     if (!running && now - at > SOLO_WINDOW_MS) continue;
@@ -207,7 +209,7 @@ export function useSoloSnapshot(
       .filter((m) => order.has(m.id))
       .map((m) => {
         const terminal = terminals.get(m.id);
-        return { ...(terminal === undefined ? m : terminalMember(m, terminal, now)), project: nameOf(m.cwd) };
+        return { ...(terminal === undefined || terminal.agy === true ? m : terminalMember(m, terminal, now)), project: nameOf(m.cwd) };
       })
       .sort((a, b) => a.project.localeCompare(b.project, "zh") || order.get(a.id)! - order.get(b.id)!);
     return {
