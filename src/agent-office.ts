@@ -91,7 +91,8 @@ const digestProjectionDefinition = {
     const digest = foldDigest(state.digest, event);
     return digest === state.digest ? state : { ...state, digest };
   },
-  stateVersion: 1,
+  // 2：名册改从 subagent/catalog + 团队模式得出，旧缓存要重算
+  stateVersion: 2,
 };
 
 /** 老板办公室一次最多处理的组长数。 */

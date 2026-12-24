@@ -235,7 +235,12 @@ export interface DigestState {
   readonly activity: readonly ActivityEntry[];
   readonly received: readonly OfficeInteraction[];
   readonly receivedCount: number;
+  /** 旧版 DSH 的团队名册（`team/member`，0.2.1-rc.2 起不再写）。 */
   readonly team: Readonly<Record<string, DigestTeamMember>>;
+  /** 具名的直接子代理（`subagent/catalog`）：开着团队模式时就是组员。 */
+  readonly crew: Readonly<Record<string, DigestTeamMember>>;
+  /** 团队模式（`team/mode`；与 DSH 一致：没表过态但用过任务板也算开）。 */
+  readonly teamMode?: boolean | undefined;
   readonly tasks: Readonly<Record<string, TaskEntry>>;
   readonly todos: readonly OfficeTask[];
   /** 未结束的工具调用（按开始顺序）。 */
@@ -269,6 +274,7 @@ export function initDigest(id: string, parentId?: string): DigestState {
     received: [],
     receivedCount: 0,
     team: {},
+    crew: {},
     tasks: {},
     todos: [],
     openCalls: [],
@@ -321,7 +327,9 @@ const DIGEST_EVENTS = new Set([
   "tool/result",
   "user/message",
   "team/member",
+  "team/mode",
   "team/task",
+  "subagent/catalog",
   "todo/write",
 ]);
 
@@ -438,7 +446,13 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
       const text = textOf(data.content);
       if (kind === "agent-message") {
         const sender = str(source.senderSessionId) ?? "";
-        const body = text.replace(/^Team message from [^:\n]+:\s*/, "");
+        const body = text
+          .replace(/^(?:Team message from [^:\n]+|Agent \S+ sent a message):\s*/, "")
+          .replace(/\n?Your final answer is delivered automatically if your parent is still online\.[\s\S]*$/, "");
+        // 新版 DSH 的招募指令也是智能体消息：组长发来的第一条就是
+        if (sender === base.parentId && !base.spawnSeen) {
+          return { ...base, spawnSeen: true, ...withReceived(base, interactionOf(event, sender, base.id, "spawn", body)) };
+        }
         return {
           ...base,
           ...withReceived(base, interactionOf(event, sender, base.id, "message", body)),
@@ -448,6 +462,8 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
       if (kind === "subagent-settled") {
         const sender = str(source.senderSessionId) ?? "";
         const body = text.replace(/^Background subagent \S+ finished[^\n]*\n?/, "").replace(/^Its closing message:\s*/, "");
+        // 收工前刚发过消息：通知里没有正文，汇报已作为那条消息记下
+        if (body.startsWith("It sent you a message just before finishing")) return base;
         return { ...base, ...withReceived(base, interactionOf(event, sender, base.id, "report", body)) };
       }
       if (kind === "user") {
@@ -483,15 +499,28 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
       // 先删再加：名册顺序按最后一次快照（与之前用 Map 时一致：已存在的保留原位）
       return { ...base, team: { ...base.team, [memberId]: entry } };
     }
+    case "team/mode":
+      return { ...base, teamMode: data.enabled === true };
+    case "subagent/catalog": {
+      const childId = str(data.childId);
+      const name = str(data.name);
+      // 没有名字的是旧版的普通子代理（那时组员另记在 team/member）；外部执行没有会话，也不算
+      if (childId === undefined || name === undefined || data.mode !== "continuable") return base;
+      const description = str(data.label);
+      const joinedAt = typeof data.childCreatedAt === "number" ? data.childCreatedAt : event.time;
+      const entry: DigestTeamMember = { id: childId, name, ...(description === undefined ? {} : { description }), phase: "active", at: event.time, joinedAt };
+      return { ...base, crew: { ...base.crew, [childId]: entry } };
+    }
     case "team/task": {
       const task = dict(data.task);
       const taskId = str(task.id);
       const status = str(task.status);
+      const teamMode = base.teamMode ?? true;
       if (taskId === undefined) return base;
       if (status === "deleted") {
         if (base.tasks[taskId] === undefined) return base;
         const { [taskId]: _removed, ...rest } = base.tasks;
-        return { ...base, tasks: rest };
+        return { ...base, teamMode, tasks: rest };
       }
       const ownerId = str(task.ownerId);
       const entry: TaskEntry = {
@@ -500,7 +529,7 @@ function foldEvent(state: DigestState, event: LooseEvent): DigestState {
         status: status === "in_progress" || status === "completed" ? status : "pending",
         ...(ownerId === undefined ? {} : { ownerId }),
       };
-      return { ...base, tasks: { ...base.tasks, [taskId]: entry } };
+      return { ...base, teamMode, tasks: { ...base.tasks, [taskId]: entry } };
     }
     case "todo/write": {
       const list = Array.isArray(data.todos) ? data.todos : [];
@@ -552,7 +581,7 @@ export function finishDigest(state: DigestState): SessionDigest {
     lastActiveAt: state.lastActiveAt,
     lastTurn: state.lastTurn !== undefined && state.lastTurn.at >= lastTurnStart ? state.lastTurn : undefined,
     received: state.received,
-    team: Object.values(state.team),
+    team: Object.values(state.teamMode === true ? { ...state.team, ...state.crew } : state.team),
     tasks: Object.values(state.tasks),
     todos: state.todos,
   };

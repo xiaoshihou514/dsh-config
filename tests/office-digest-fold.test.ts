@@ -50,6 +50,8 @@ describe("摘要状态可落盘", () => {
       ev(9, "tool/result", { message: { toolCallId: "c", isError: true } }),
       ev(10, "team/member", { member: { id: "m", name: "n" } }),
       ev(11, "team/task", { task: { id: "t" } }),
+      ev(11, "team/mode", {}),
+      ev(11, "subagent/catalog", { version: 3, childId: "k", mode: "continuable", name: "neon" }),
       ev(12, "todo/write", { todos: [{}] }),
       ev(13, "turn/end", { reason: { kind: "error" } }),
     ];
@@ -58,6 +60,39 @@ describe("摘要状态可落盘", () => {
       state = foldDigest(state, e);
       expect(state, e.type).toStrictEqual(JSON.parse(JSON.stringify(state)));
     }
+  });
+});
+
+describe("团队名册", () => {
+  const child = (seq: number, name: string | undefined, mode = "continuable") =>
+    ev(seq, "subagent/catalog", { version: 3, childId: `id-${seq}`, childCreatedAt: 500 + seq, mode, label: `职责${seq}`, ...(name === undefined ? {} : { name }) });
+  const names = (events: Parameters<typeof digestSession>[1]) => digestSession("lead", events).team.map((m) => m.name);
+
+  it("开着团队模式：具名子代理就是组员（不论用什么模型）；没名字的旧子代理与外部执行不算", () => {
+    const events = [ev(0, "team/mode", { enabled: true }), child(1, "neon-06"), child(2, "neon-05"), child(3, undefined), child(4, "ext", "external")];
+    expect(digestSession("lead", events).team).toEqual([
+      { id: "id-1", name: "neon-06", description: "职责1", phase: "active", at: 1_001, joinedAt: 501 },
+      { id: "id-2", name: "neon-05", description: "职责2", phase: "active", at: 1_002, joinedAt: 502 },
+    ]);
+  });
+
+  it("没开或关掉团队模式只是普通子代理；后开的也认先前招的；用过任务板算开", () => {
+    expect(names([child(0, "a")])).toEqual([]);
+    expect(names([ev(0, "team/mode", { enabled: true }), child(1, "a"), ev(2, "team/mode", { enabled: false })])).toEqual([]);
+    expect(names([child(0, "a"), ev(1, "team/mode", { enabled: true })])).toEqual(["a"]);
+    expect(names([child(0, "a"), ev(1, "team/task", { task: { id: "t" } })])).toEqual(["a"]);
+  });
+
+  it("新版招募指令与完成通知：去掉套话，首条组长消息算招募", () => {
+    const text = (...t: string[]) => t.map((x) => ({ type: "text", text: x }));
+    const member = digestSession("m", [
+      ev(0, "user/message", { source: { kind: "agent-message", senderSessionId: "lead" }, content: text("Agent lead sent a message: ", "负责路线03", "Your final answer is delivered automatically if your parent is still online. Include the result.") }),
+      ev(1, "user/message", { source: { kind: "agent-message", senderSessionId: "lead" }, content: text("Agent lead sent a message: ", "先停一下") }),
+    ], "lead");
+    expect(member.received.map((r) => [r.kind, r.text])).toEqual([["spawn", "负责路线03"], ["message", "先停一下"]]);
+    const settled = (seq: number, ...t: string[]) => ev(seq, "user/message", { source: { kind: "subagent-settled", senderSessionId: "m" }, content: text("Background subagent neon finished and will do no further work unless you send it more.", ...t) });
+    const lead = digestSession("lead", [settled(0, "Its closing message:", "做完了"), settled(1, "It sent you a message just before finishing, so its closing message is omitted.")]);
+    expect(lead.received.map((r) => [r.kind, r.text])).toEqual([["report", "做完了"]]);
   });
 });
 
