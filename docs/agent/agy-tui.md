@@ -16,6 +16,13 @@
 - 额度用完：报 `QUOTA` 错误并带重置时间，接上「额度用完后到点自动继续」。
 - 不报用量：用量面板从 agy 会话库导入，避免记两次。
 
+## 终端里的工具细节
+
+agy 1.6 起默认 `verbosity: medium`，把工具调用合并成「Edited 1 file」这样的摘要。受管的 agy 默认展开（`agyExpandTools`）：
+
+- 启动带 `--settings '{"verbosity":"high"}'`（只对这次会话生效，权限等其余设置照常继承）：每个工具单独一行。
+- 命令输出、改动对比只有 Ctrl+O 才展开，没有启动参数；全新会话里按了也没用。所以等屏幕上出现「(ctrl+o to expand)」时替你按一次，之后一直有效。每个进程只按一次，你自己再按 Ctrl+O 折叠就不再动。
+
 ## 和其他模型交接（`src/agy/handoff.ts`）
 
 同一个对话可以在反重力和其他模型之间来回换。对方不知道的部分写成 Markdown 放在 `/tmp/dsh-agy-<uid>/`（只有本用户能读，七天前的自动清掉），让接手的模型自己去读：
@@ -43,7 +50,7 @@
 
 ## 配置（`dsh-config/terminal-host`）
 
-`agySoftLimitGiB`、`agyHardLimitGiB`、`agyStartGraceMinutes`、`agyTightAvailableGiB`、`agyCriticalAvailableGiB`、`agyMaxInstances`。
+`agySoftLimitGiB`、`agyHardLimitGiB`、`agyStartGraceMinutes`、`agyTightAvailableGiB`、`agyCriticalAvailableGiB`、`agyMaxInstances`、`agyExpandTools`（默认开）。
 
 ## 已知限制
 

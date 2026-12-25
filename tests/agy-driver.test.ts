@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeStep, viewTurn, type AgyStep } from "../src/agy/conversation.ts";
-import { classifyAgyScreen, pendingInput, sanitizePaste } from "../src/agy/screen.ts";
+import { classifyAgyScreen, pendingInput, sanitizePaste, toolDetails } from "../src/agy/screen.ts";
 import { decide, DEFAULT_MEMORY_CONFIG, parseMeminfo, parsePressure, pressureLevel, type SystemMemory } from "../src/agy/memory.ts";
 import { AgyInstance, type AgyProc } from "../src/agy/instance.ts";
 
@@ -174,7 +174,7 @@ class FakeProc implements AgyProc {
   }
 }
 
-function setup(behaviour: (proc: FakeProc, text: string) => void) {
+function setup(behaviour: (proc: FakeProc, text: string) => void, options: { expandTools?: boolean } = {}) {
   const clock = { t: 1_000_000 };
   const world = new FakeAgy();
   const logs: string[] = [];
@@ -195,7 +195,7 @@ function setup(behaviour: (proc: FakeProc, text: string) => void) {
         clock.t += ms;
       },
     },
-    { id: "agy-1", model: "claude-opus-5-5-low", stallMs: 60_000 },
+    { id: "agy-1", model: "claude-opus-5-5-low", stallMs: 60_000, ...options },
   );
   return { instance, world, clock, logs };
 }
@@ -398,5 +398,32 @@ describe("与 agy 自己的活动同步", () => {
     const result = await instance.send("原始消息");
     expect(result.replies).toEqual(["照样做完了"]);
     expect(world.procs[0]!.typed).toEqual(["原始消息"]);
+  });
+});
+
+describe("展开工具细节", () => {
+  it("认得折叠与展开的提示（窄终端里提示会折行）", () => {
+    expect(toolDetails(["● Read(a.ts) (ctrl+o to", "  expand)"])).toBe("collapsed");
+    expect(toolDetails(["● Bash(ls) (ctrl+o to collapse)", "● x (ctrl+o to expand)"])).toBe("expanded");
+    expect(toolDetails(["? for shortcuts"])).toBeUndefined();
+  });
+
+  it("出现可展开的工具才按，每个进程只按一次；你自己折叠后不再动", async () => {
+    const keys: string[] = [];
+    let hint = "";
+    const { instance, world, clock } = setup((proc, text) => {
+      const n = world.steps.length;
+      world.steps.push({ idx: n, type: 14, status: 3, kind: "user", text }, { idx: n + 1, type: 15, status: 3, kind: "reply", text: "好" });
+      hint = "(ctrl+o to expand)";
+      proc.busyUntil = clock.t + 3_000;
+      proc.screen = () => [hint, clock.t < proc.busyUntil ? "esc to cancel" : "? for shortcuts"];
+      const write = proc.write.bind(proc);
+      proc.write = async (data) => (data === "\x0f" ? void keys.push("ctrl+o") : write(data));
+    }, { expandTools: true });
+    await instance.send("第一条");
+    expect(keys).toEqual(["ctrl+o"]);
+    await instance.send("第二条");
+    expect(keys).toEqual(["ctrl+o"]);
+    expect(world.procs[0]!.argv).toEqual(["--mode", "auto", "--model", "claude-opus-5-5-low", "--settings", '{"verbosity":"high"}']);
   });
 });

@@ -398,6 +398,8 @@ export const Config = z.object({
   agyCriticalAvailableGiB: z.number().min(0.1).default(0.8),
   /** 最多同时跑几个受管 agy。 */
   agyMaxInstances: z.number().min(1).max(32).default(10),
+  /** 受管 agy 的终端里展开工具细节（命令输出、改动对比）。 */
+  agyExpandTools: z.boolean().default(true),
   /** 终端停止输出多少秒后，侧边栏的转圈动画变回空闲。 */
   idleAfterSeconds: z.number().min(1).default(10),
   /** 列表「最近活动」时刻最快多少秒推进一次（广播与落盘的节流）。 */
@@ -413,6 +415,7 @@ interface TerminalHostConfig {
   agyTightAvailableGiB?: number;
   agyCriticalAvailableGiB?: number;
   agyMaxInstances?: number;
+  agyExpandTools?: boolean;
 }
 
 function memoryConfig(config: TerminalHostConfig): Partial<MemoryConfig> {
@@ -1053,7 +1056,7 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
         now: () => Date.now(),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       },
-      { id: ownerId, model: entry.model, conversationId: entry.conversationId },
+      { id: ownerId, model: entry.model, conversationId: entry.conversationId, expandTools: config.agyExpandTools ?? true },
     );
     // 热重载：窗格还在跑就接上
     const alive = panes.get(entry.paneId);

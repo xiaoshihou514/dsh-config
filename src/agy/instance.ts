@@ -6,7 +6,7 @@
  * 不依赖 DSH 运行时：进程、会话库、时钟都由调用方注入（测试用假的）。
  */
 
-import { classifyAgyScreen, pendingInput, sanitizePaste, type AgyScreenState } from "./screen.ts";
+import { classifyAgyScreen, pendingInput, sanitizePaste, toolDetails, type AgyScreenState } from "./screen.ts";
 import { viewTurn, type AgyStep } from "./conversation.ts";
 
 export interface AgyProc {
@@ -43,6 +43,8 @@ export interface AgyInstanceOptions {
   readonly stallMs?: number | undefined;
   /** 只剩后台任务时最多等多久没动静（之后先交回已有回复）。 */
   readonly waitCapMs?: number | undefined;
+  /** 终端里展开工具细节：每个工具单独一行，并显示命令输出与改动对比。 */
+  readonly expandTools?: boolean | undefined;
 }
 
 export interface AgyTurnResult {
@@ -74,6 +76,9 @@ export class AgyInstance {
   private readonly readyTimeoutMs: number;
   private readonly stallMs: number;
   private readonly waitCapMs: number;
+  private readonly expandTools: boolean;
+  /** 已经处理过展开的进程：每个进程只替你按一次，之后你自己折叠了就不再动。 */
+  private expandedProc: AgyProc | undefined;
 
   constructor(
     private readonly deps: AgyInstanceDeps,
@@ -86,6 +91,7 @@ export class AgyInstance {
     this.readyTimeoutMs = options.readyTimeoutMs ?? 90_000;
     this.stallMs = options.stallMs ?? 20 * 60_000;
     this.waitCapMs = options.waitCapMs ?? 15 * 60_000;
+    this.expandTools = options.expandTools ?? false;
   }
 
   get running(): boolean {
@@ -97,6 +103,8 @@ export class AgyInstance {
       "--mode",
       "auto",
       ...(this.model === undefined ? [] : ["--model", this.model]),
+      // 只对这次会话生效，不改你的全局设置
+      ...(this.expandTools ? ["--settings", '{"verbosity":"high"}'] : []),
       ...(this.conversationId === undefined ? [] : ["--conversation", this.conversationId]),
     ];
   }
@@ -124,6 +132,15 @@ export class AgyInstance {
       }
     })();
     return this.starting;
+  }
+
+  /** 屏幕上有折叠着的工具细节就按一次 Ctrl+O；展开后对这个进程之后的内容一直有效。 */
+  private async expandDetails(proc: AgyProc, lines: readonly string[]): Promise<void> {
+    if (!this.expandTools || this.expandedProc === proc) return;
+    const details = toolDetails(lines);
+    if (details === undefined) return;
+    this.expandedProc = proc;
+    if (details === "collapsed") await proc.write("\x0f");
   }
 
   private async waitReady(proc: AgyProc): Promise<void> {
@@ -202,6 +219,7 @@ export class AgyInstance {
         this.state = "busy";
       }
       const lines = proc.screen();
+      await this.expandDetails(proc, lines);
       const screen = classifyAgyScreen(lines);
       if (screen === "idle" || screen === "waiting") {
         if (++quiet >= 2) return proc;
@@ -291,6 +309,7 @@ export class AgyInstance {
         const steps = this.conversationId === undefined ? null : this.deps.readSteps(this.conversationId, since);
         const view = viewTurn(steps ?? [], since, userIdx === undefined ? match : undefined);
         const lines = proc.screen();
+        await this.expandDetails(proc, lines);
         const screen: AgyScreenState = classifyAgyScreen(lines);
         const signature = `${view.lastIdx}|${view.busy}|${lines.join("\n").length}|${lines.at(-1) ?? ""}`;
         if (signature !== lastSignature) {

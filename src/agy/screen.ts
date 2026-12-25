@@ -20,6 +20,16 @@ export function classifyAgyScreen(lines: readonly string[]): AgyScreenState {
   return "unknown";
 }
 
+/**
+ * 工具细节（命令输出、改动对比）是折叠还是展开着；屏幕上没有工具时为 undefined。
+ * 切换键 Ctrl+O 没有对应的启动参数，全新会话里也按不动（还没有可展开的），只能等提示出现。
+ */
+export function toolDetails(lines: readonly string[]): "collapsed" | "expanded" | undefined {
+  const text = lines.join(" ").replace(/\s+/g, " ");
+  if (text.includes("(ctrl+o to collapse)")) return "expanded";
+  return text.includes("(ctrl+o to expand)") ? "collapsed" : undefined;
+}
+
 /** 输入框里还留着没发出去的字（回车没生效）：看「> 」开头的输入行。 */
 export function pendingInput(lines: readonly string[], text: string): boolean {
   const head = text.replace(/\s+/g, " ").trim().slice(0, 24);
