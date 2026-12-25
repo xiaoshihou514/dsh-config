@@ -2,6 +2,8 @@
 
 不走 ACP。agy 以自动模式（`--mode auto`）跑在终端会话的窗格里，插件像人一样往里打字，从 agy 自己的会话库读回复。
 
+ACP、无头流式输出、共享服务的调研与取舍见 [agy-interfaces.md](agy-interfaces.md)。
+
 ## 怎么用
 
 - **直接聊**：新会话的模型选「反重力（终端）」组里的模型（如 `Claude Opus 5.5（agy）`）。会话默认显示 DSH 的对话与输入框，会话标题栏右侧的终端图标按钮切换到 agy 的终端（再点一次回到对话）；推理强度就是 agy 的档位（low / medium / high …）。
