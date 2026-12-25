@@ -4,7 +4,7 @@
  * `steps` 表一行一步，`step_payload` 是 protobuf（格式无文档，2026-12 实测 agy 1.6.1）：
  * - 类型 14：你发的消息，正文在 19.2；
  * - 类型 101：系统注入的消息（如子代理汇报），正文在 114.1；
- * - 类型 15：模型的一次生成，回复正文在 20.1（20.8 同文），调用工具时 20.7.3 是参数 JSON；
+ * - 类型 15：模型的一次生成，回复正文在 20.1（20.8 同文），每个工具调用一个 20.7（.2 名称、.3 参数 JSON）；
  * - 类型 132：执行工具（命令行在 140.1）；
  * - 类型 17：错误，提示在 24.3.1，RetryInfo 在 24.3.10（含 retryDelay）。
  * `status`：2 = 工具在跑、8 = 正在生成，3 / 5 / 6 = 已结束。
@@ -13,7 +13,7 @@
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pick, protoText } from "../usage-cli.ts";
+import { decodeProto, pick, protoText } from "../usage-cli.ts";
 
 export type AgyStepKind = "user" | "system" | "reply" | "tool" | "error" | "other";
 
@@ -24,6 +24,8 @@ export interface AgyStep {
   readonly kind: AgyStepKind;
   /** user / system：消息正文；reply：回复正文；tool：命令行；error：错误提示。 */
   readonly text?: string | undefined;
+  /** reply：这次生成里的工具调用。 */
+  readonly calls?: readonly { readonly name: string; readonly args: string }[] | undefined;
   /** error：服务端建议的重试等待（秒）。 */
   readonly retryAfterSec?: number | undefined;
 }
@@ -46,8 +48,19 @@ export function decodeStep(idx: number, type: number, status: number, payload: U
       return { ...base, kind: "user", text: protoText(pick(payload, 19, 2)) };
     case 101:
       return { ...base, kind: "system", text: protoText(pick(payload, 114, 1)) };
-    case 15:
-      return { ...base, kind: "reply", text: nonEmpty(protoText(pick(payload, 20, 1))) ?? nonEmpty(protoText(pick(payload, 20, 8))) };
+    case 15: {
+      const body = pick(payload, 20)?.bytes;
+      const calls = (body === undefined ? [] : (decodeProto(body) ?? []))
+        .filter((f) => f.field === 7 && f.bytes !== undefined)
+        .map((f) => ({ name: protoText(pick(f.bytes, 2)) ?? "", args: protoText(pick(f.bytes, 3)) ?? "" }))
+        .filter((c) => c.name !== "");
+      return {
+        ...base,
+        kind: "reply",
+        text: nonEmpty(protoText(pick(payload, 20, 1))) ?? nonEmpty(protoText(pick(payload, 20, 8))),
+        ...(calls.length === 0 ? {} : { calls }),
+      };
+    }
     case 132:
       return { ...base, kind: "tool", text: protoText(pick(payload, 140, 1)) };
     case 17: {
@@ -85,6 +98,23 @@ export function readAgySteps(conversationId: string, after = -1, path = agyConve
       );
   } catch {
     return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** 会话库里最后一步的序号（只查一个数，便宜）；读不到为 undefined。 */
+export function lastAgyStep(conversationId: string, path = agyConversationPath(conversationId)): number | undefined {
+  let db: Db | undefined;
+  try {
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+      DatabaseSync: new (p: string, o: { readOnly: boolean }) => Db;
+    };
+    db = new DatabaseSync(path, { readOnly: true });
+    const value = db.prepare("SELECT max(idx) AS last FROM steps").all()[0]?.["last"];
+    return typeof value === "number" ? value : undefined;
+  } catch {
+    return undefined;
   } finally {
     db?.close();
   }

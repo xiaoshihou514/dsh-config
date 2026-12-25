@@ -14,8 +14,9 @@ import { dirname, join } from "node:path";
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from "@deepseek-ai/dsh-llm";
 import type { AgyTurnResult } from "./instance.ts";
+import { AGY_PROVIDER, handoffPreface, renderMessages, unseenByAgy, writeHandoff } from "./handoff.ts";
 
-export const AGY_PROVIDER = "agy-tui";
+export { AGY_PROVIDER };
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface AgyModelFamily {
@@ -94,23 +95,13 @@ function textOf(message: Message): string {
     .join("");
 }
 
-const RELAYED_SOURCES = new Set(["user", "schedule", "agent-message", "team-message", "subagent-settled", "subagent", "parent"]);
-
-/** 这一轮要打给 agy 的内容：最后一条助手消息之后的所有用户消息（纯函数，测试出口）。 */
+/**
+ * 这一轮要打给 agy 的内容：最后一条助手消息之后真正的消息（你发的、组长 / 组员发的、子代理汇报、定时任务）。
+ * DSH 自己注入的上下文（技能清单、时间提示、工作目录……）不打进 agy：agy 有自己的一套（纯函数，测试出口）。
+ */
 export function newUserText(messages: readonly Message[]): string {
-  let start = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "assistant") {
-      start = i + 1;
-      break;
-    }
-  }
-  return messages
-    .slice(start)
-    // 只转交真正的消息（你发的、组长 / 组员发的、子代理汇报、定时任务）；DSH 自己注入的上下文
-    // （技能清单、时间提示、工作目录……）不打进 agy：agy 有自己的一套
-    .filter((m) => m.role === "user" && RELAYED_SOURCES.has(String((m as { source?: { kind?: unknown } }).source?.kind ?? "user")))
-    .map(textOf)
+  return unseenByAgy(messages, false)
+    .fresh.map(textOf)
     .filter((t) => t.trim() !== "")
     .join("\n\n");
 }
@@ -121,8 +112,23 @@ function hms(sec: number): string {
   return `${h}h${m}m`;
 }
 
+/** 换模型换到一半：上一个模型的工具刚跑完、没有新消息。 */
+const RESUME_TEXT = "上一个模型做到一半换成了你：请接着把这一轮做完。";
+
 export interface AgyTurnRunner {
-  run(sessionId: string, model: string, text: string, signal: AbortSignal | undefined): Promise<AgyTurnResult>;
+  /**
+   * 跑一轮。
+   * @param preface - 按 agy 那边是不是全新的会话，给出放在消息前面的接手说明（不需要时为空串）。
+   */
+  run(
+    sessionId: string,
+    model: string,
+    text: string,
+    signal: AbortSignal | undefined,
+    preface: (newConversation: boolean) => Promise<string>,
+  ): Promise<AgyTurnResult>;
+  /** 把压缩（写历史摘要）转给普通模型：agy 的上下文不在 DSH 这边，写不了。 */
+  summarize(options: GenerateOptions): AsyncIterable<StreamChunk>;
   /** 这个会话的 agy 现在在做什么（排队、启动、接回……），显示成思考过程。 */
   status(sessionId: string): string | undefined;
 }
@@ -167,22 +173,33 @@ export class AgyTuiAdapter extends LlmAdapter {
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    // 辅助请求（标题、压缩）不交给 agy：标题取消息开头，压缩无事可做（上下文在 agy 那边）
+    // 辅助请求不交给 agy：压缩转给普通模型（换到窗口小的模型时 DSH 要先压缩，拿到空摘要会切换失败），标题取消息开头
+    if (options.purpose === "compaction") {
+      yield* this.runner.summarize(options);
+      return;
+    }
     if (options.purpose !== undefined) {
       yield { type: "finish", reason: { kind: "stop" } };
       return;
     }
     if (options.sessionId === undefined) throw new LlmError("agy-tui 需要在会话里使用", "INVALID_REQUEST");
-    const text = newUserText(options.messages);
+    const sessionId = String(options.sessionId);
+    const unfinished = options.messages.at(-1)?.role === "tool";
+    const text = newUserText(options.messages) || (unfinished ? RESUME_TEXT : "");
     if (text === "") {
       yield { type: "finish", reason: { kind: "stop" } };
       return;
     }
     const model = agyModelId(this.families, options.model, options.reasoningEffort as string | undefined);
     // 等待期间把进展（排队等内存、启动、接回……）当思考过程显示，免得看起来像卡住
-    const sessionId = String(options.sessionId);
+    const preface = async (newConversation: boolean): Promise<string> => {
+      const { unseen } = unseenByAgy(options.messages, newConversation);
+      if (unseen.length === 0) return "";
+      const body = renderMessages(unseen);
+      return handoffPreface(await writeHandoff(sessionId, "对话交接：反重力没有参与的部分", body), body, newConversation);
+    };
     let settled: { ok: true; value: AgyTurnResult } | { ok: false; error: unknown } | undefined;
-    const pending = this.runner.run(sessionId, model, text, options.signal).then(
+    const pending = this.runner.run(sessionId, model, text, options.signal, preface).then(
       (value) => (settled = { ok: true, value }),
       (error: unknown) => (settled = { ok: false, error }),
     );

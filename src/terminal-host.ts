@@ -45,7 +45,12 @@ import { addTab, allPaneIds, ID_PATTERN, initialLayout, newId, normalizeLayout, 
 import { AgyInstance, type AgyProc } from "./agy/instance.ts";
 import { AgyManager } from "./agy/manager.ts";
 import { DEFAULT_MEMORY_CONFIG, processMemory, readSystemMemory, type MemoryConfig } from "./agy/memory.ts";
-import { readAgySteps } from "./agy/conversation.ts";
+import { lastAgyStep, readAgySteps } from "./agy/conversation.ts";
+import { classifyAgyScreen } from "./agy/screen.ts";
+import { handbackNotice, handedBackUpTo, renderAgySteps, summaryRoute, writeHandoff } from "./agy/handoff.ts";
+import { createUserMessage, LlmError } from "@deepseek-ai/dsh-llm";
+import type { GenerateOptions, StreamChunk } from "@deepseek-ai/dsh-llm";
+import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
 import { AGY_PROVIDER, AgyTuiAdapter } from "./agy/provider.ts";
 import { bridgePreamble, contentText, newCallId, startToolBridge, type BridgeInfo, type BridgeTool } from "./agy/tool-bridge.ts";
 import { DEFAULT_MAPPINGS } from "./terminal/keymap.ts";
@@ -1064,7 +1069,19 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
 
   const agyRunner = {
     status: (ownerId: string) => agyHost.instances.get(ownerId)?.note,
-    run: async (ownerId: string, model: string, text: string, signal: AbortSignal | undefined) => {
+    summarize: (options: GenerateOptions): AsyncIterable<StreamChunk> => {
+      const get = (service: string) => (ctx as unknown as { get(name: string): unknown }).get(service);
+      const route = summaryRoute(
+        (get("agentDefaultModel") as { currentSelection(): { provider: string; model: string } } | undefined)?.currentSelection(),
+        options.messages,
+      );
+      if (route === undefined) {
+        throw new LlmError("反重力不能写历史摘要，也没有别的模型可用：请把默认模型设成非反重力的，再重试", "INVALID_REQUEST");
+      }
+      const { reasoningEffort: _effort, ...rest } = options;
+      return (get("llm") as { stream(options: GenerateOptions): AsyncIterable<StreamChunk> }).stream({ ...rest, ...route });
+    },
+    run: async (ownerId: string, model: string, text: string, signal: AbortSignal | undefined, preface: (newConversation: boolean) => Promise<string>) => {
       const instance = await agyFor(ownerId);
       if (instance.model !== model) {
         // 换模型：空闲时停掉，下次按新模型接回原会话
@@ -1074,8 +1091,10 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
         scheduleSave();
         if (instance.running && instance.state !== "busy") await instance.stop("换模型");
       }
-      // 新的 agy 会话：第一条消息前附上 DSH 协作说明（怎么用 dsh-tool）
-      const turn = instance.send(instance.conversationId === undefined && bridge !== undefined ? bridgePreamble(bridge, ownerId) + text : text);
+      // 新的 agy 会话：第一条消息前附上 DSH 协作说明（怎么用 dsh-tool）；中途接手的再附上没参与过的对话
+      const fresh = instance.conversationId === undefined;
+      const intro = await preface(fresh);
+      const turn = instance.send(`${fresh && bridge !== undefined ? bridgePreamble(bridge, ownerId) : ""}${intro}${text}`);
       if (signal === undefined) return turn;
       return await new Promise<Awaited<typeof turn>>((resolve, reject) => {
         const abort = () => {
@@ -1095,6 +1114,48 @@ export function apply(ctx: Context, config: TerminalHostConfig = {}): void {
   if (llm !== undefined) {
     ctx.effect(() => llm.registerAdapter([AGY_PROVIDER], new AgyTuiAdapter(agyRunner)), "dsh-config: agy-tui provider");
   }
+  // 从 agy 换到其他模型：把 agy 做过的操作导出，告诉接手的模型去哪里读
+  ctx.on("agent/pre-step", async ({ agent, step, signal, modelSelection }, next): Promise<PreStepDecision> => {
+    const decision = await next();
+    if (decision.kind === "reject" || decision.messages.length === 0 || signal.aborted || modelSelection.provider === AGY_PROVIDER) return decision;
+    const conversationId = store.sessions[agent.id]?.agy?.conversationId;
+    if (conversationId === undefined) return decision;
+    const switched = agent.session.requestHeader()?.config.provider === AGY_PROVIDER;
+    // 换过来的那一步必看；之后每轮开头再看一次（agy 的后台任务可能还在自己接着做）
+    if (!switched && step !== 1) return decision;
+    try {
+      if (switched) await parkAgy(agent.id);
+      const last = lastAgyStep(conversationId);
+      const from = handedBackUpTo(agent.session.snapshotEvents(), conversationId);
+      if (last === undefined || last <= from) return decision;
+      const steps = readAgySteps(conversationId, from) ?? [];
+      const rendered = renderAgySteps(steps);
+      if (rendered.actions === 0) return decision;
+      const file = await writeHandoff(agent.id, "反重力做过的操作", rendered.text);
+      signal.throwIfAborted();
+      const upto = steps.reduce((m, s) => Math.max(m, s.idx), from);
+      return {
+        kind: "enter",
+        messages: [
+          ...decision.messages,
+          createUserMessage({
+            content: [{ type: "text", text: handbackNotice(file, rendered) }],
+            source: { kind: "agy-handoff", form: "notice", summary: `反重力的 ${rendered.actions} 次操作已导出`, conversationId, upto },
+          }),
+        ],
+      };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      logger.warn("导出反重力的操作记录失败：%s", String(error));
+      return decision;
+    }
+  });
+  /** 换走之后停掉空闲的 agy，免得两个模型同时干活；还有后台任务在跑就留着。 */
+  const parkAgy = async (ownerId: string): Promise<void> => {
+    const instance = agyHost.instances.get(ownerId);
+    if (instance?.proc === undefined || instance.state === "busy" || classifyAgyScreen(instance.proc.screen()) !== "idle") return;
+    await instance.stop("已换成其他模型");
+  };
   // agy 调 DSH 工具的桥（dsh-tool 命令行 + 本机套接字）
   let bridge: BridgeInfo | undefined;
   const services = ctx as unknown as {
